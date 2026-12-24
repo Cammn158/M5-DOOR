@@ -10,6 +10,11 @@ import time
 from typing import Any, Callable
 
 try:
+    import termios
+except ImportError:  # pragma: no cover - Windows host
+    termios = None  # type: ignore
+
+try:
     import serial
     import serial.tools.list_ports
 except ImportError:  # pragma: no cover - allows unit tests with fake transport
@@ -49,13 +54,15 @@ class AtomSerialBridge:
 
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
-        self._tx_lock = threading.Lock()
+        self._tx_lock = threading.RLock()
         self._state_lock = threading.RLock()
         self._ser: Any = None
         self._port_name: str = ""
         self._online: bool = False
         self._last_rx_ts: float = 0.0
+        self._last_ping_ts: float = 0.0
         self._last_sync_ts: float = 0.0
+        self._opened_ts: float = 0.0
         self._fw_version: str = ""
         self._atom_status: dict[str, Any] = {}
 
@@ -132,7 +139,7 @@ class AtomSerialBridge:
                 return True
             except Exception as exc:
                 logger.warning("USB write failed: %s", exc)
-                self._mark_offline()
+                self._close_serial()
                 return False
 
     def unlock(self, pulse_ms: int, src: str, actor: str, timeout: float = 2.0) -> tuple[bool, dict[str, Any]]:
@@ -231,6 +238,31 @@ class AtomSerialBridge:
         with self._state_lock:
             self._online = False
 
+    def _open_serial_no_reset(self, port: str) -> Any:
+        ser = serial.Serial()
+        ser.port = port
+        ser.baudrate = 115200
+        ser.timeout = 0.05
+        ser.write_timeout = 0.5
+        ser.dsrdtr = False
+        ser.rtscts = False
+        # Keep both DTR and RTS HIGH (matching Linux cdc_acm open state) so we NEVER
+        # pass through (DTR=0, RTS=1), which triggers ESP32-S3 native USB-Serial/JTAG
+        # hardware auto-reset (EN=LOW) and causes an endless /dev/ttyACM0<->ACM1 loop.
+        ser.dtr = True
+        ser.rts = True
+        ser.open()
+        # Disable HUPCL on Linux so closing the port later does not drop DTR/RTS and reset the chip.
+        if termios is not None:
+            try:
+                fd = ser.fileno()
+                attrs = termios.tcgetattr(fd)
+                attrs[2] &= ~termios.HUPCL
+                termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            except Exception:
+                pass
+        return ser
+
     def _run_loop(self) -> None:
         while not self._stop_evt.is_set():
             if self._ser is None:
@@ -239,29 +271,19 @@ class AtomSerialBridge:
                     self._stop_evt.wait(2.0)
                     continue
                 try:
-                    ser = serial.Serial(
-                        port=port,
-                        baudrate=115200,
-                        timeout=0.05,
-                        write_timeout=0.5,
-                        dsrdtr=False,
-                        rtscts=False,
-                    )
-                    # Keep RTS/DTR low so AtomS3R-Cam does not reset on open
-                    try:
-                        ser.dtr = False
-                        ser.rts = False
-                    except Exception:
-                        pass
+                    ser = self._open_serial_no_reset(port)
+                    now = time.monotonic()
                     with self._tx_lock:
                         self._ser = ser
                     with self._state_lock:
                         self._port_name = port
-                        self._online = True
-                        self._last_rx_ts = time.monotonic()
+                        self._online = False
+                        self._opened_ts = now
+                        self._last_rx_ts = 0.0
+                        self._last_ping_ts = now
                         self._rx_buf.clear()
-                    logger.info("Connected to AtomS3R-Cam on %s", port)
-                    time.sleep(0.2)
+                    logger.info("Opened AtomS3R-Cam serial port %s; probing firmware...", port)
+                    time.sleep(0.15)
                     self.send_cmd({"cmd": "ping"})
                     self.sync_time_and_policy()
                     self.send_cmd({"cmd": "list"})
@@ -272,16 +294,52 @@ class AtomSerialBridge:
                     continue
 
             try:
-                chunk = self._ser.read(4096)
+                with self._tx_lock:
+                    ser = self._ser
+                if ser is None:
+                    self._stop_evt.wait(1.0)
+                    continue
+                chunk = ser.read(4096)
+                now = time.monotonic()
                 if chunk:
-                    with self._state_lock:
-                        self._last_rx_ts = time.monotonic()
-                        self._online = True
                     self.feed_bytes(chunk)
                 else:
-                    now = time.monotonic()
-                    if now - self._last_sync_ts >= 60.0:
-                        self.sync_time_and_policy()
+                    with self._state_lock:
+                        online = self._online
+                        last_rx = self._last_rx_ts
+                        last_ping = self._last_ping_ts
+                        opened_ts = self._opened_ts
+                        last_sync = self._last_sync_ts
+
+                    if not online:
+                        if now - last_ping >= 2.0:
+                            with self._state_lock:
+                                self._last_ping_ts = now
+                            self.send_cmd({"cmd": "ping"})
+                        if now - opened_ts >= 8.0:
+                            logger.warning(
+                                "No JSON response from AtomS3R-Cam on %s after 8s; reopening",
+                                self._port_name,
+                            )
+                            self._close_serial()
+                            self._stop_evt.wait(2.0)
+                            continue
+                    else:
+                        if now - last_rx >= 15.0 and now - last_ping >= 10.0:
+                            with self._state_lock:
+                                self._last_ping_ts = now
+                            self.send_cmd({"cmd": "ping"})
+                        if now - last_rx >= 35.0:
+                            logger.warning(
+                                "AtomS3R-Cam heartbeat timeout on %s (%.1fs); reopening",
+                                self._port_name,
+                                now - last_rx,
+                            )
+                            self._close_serial()
+                            self._stop_evt.wait(2.0)
+                            continue
+                        if now - last_sync >= 60.0:
+                            self.sync_time_and_policy()
             except Exception as exc:
                 logger.warning("USB read error on %s: %s", self._port_name, exc)
                 self._close_serial()

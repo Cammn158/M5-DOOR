@@ -87,6 +87,28 @@
   // ---- ADMIN PAGE (/admin) ----
   let previewTimer = null;
   let previewOn = false;
+  let statusTimer = null;
+
+  function applyAdminStatus(st) {
+    if (!st) return;
+    $("pw-warn").classList.toggle("show", !!st.must_change_admin_pass);
+
+    const ab = $("adm-atom");
+    ab.textContent = st.atom_online ? ("Atom USB: Online (" + (st.atom_port || "CDC") + ")") : "Atom USB: Offline";
+    ab.className = "badge " + (st.atom_online ? "b-ok" : "b-err");
+
+    const sb = $("adm-sched");
+    if (st.lockdown) { sb.textContent = "Lockdown"; sb.className = "badge b-err"; }
+    else if (st.allowed_now) { sb.textContent = "Trong giờ mở cửa"; sb.className = "badge b-ok"; }
+    else { sb.textContent = "Ngoài giờ mở cửa"; sb.className = "badge b-warn"; }
+    $("adm-clock").textContent = (st.rtc_iso || "").replace("T", " ");
+  }
+
+  async function refreshAdminStatus() {
+    if ($("dash-box").classList.contains("hide")) return;
+    const r = await api("/api/status");
+    if (r.ok && r.data) applyAdminStatus(r.data);
+  }
 
   function renderSchedule(days, lockdown) {
     $("s-lockdown").checked = !!lockdown;
@@ -160,18 +182,7 @@
     $("logout-btn").classList.remove("hide");
 
     const d = r.data;
-    const st = d.status || {};
-    $("pw-warn").classList.toggle("show", !!st.must_change_admin_pass);
-
-    const ab = $("adm-atom");
-    ab.textContent = st.atom_online ? ("Atom USB: Online (" + (st.atom_port || "CDC") + ")") : "Atom USB: Offline";
-    ab.className = "badge " + (st.atom_online ? "b-ok" : "b-err");
-
-    const sb = $("adm-sched");
-    if (st.lockdown) { sb.textContent = "Lockdown"; sb.className = "badge b-err"; }
-    else if (st.allowed_now) { sb.textContent = "Trong giờ mở cửa"; sb.className = "badge b-ok"; }
-    else { sb.textContent = "Ngoài giờ mở cửa"; sb.className = "badge b-warn"; }
-    $("adm-clock").textContent = (st.rtc_iso || "").replace("T", " ");
+    applyAdminStatus(d.status || {});
 
     renderSchedule(d.schedule, d.lockdown);
     if (d.relay) {
@@ -188,6 +199,7 @@
     $("dev-tok").value = d.device_token || "";
     loadFaces();
     loadLogs();
+    if (!statusTimer) statusTimer = setInterval(refreshAdminStatus, 4000);
     return true;
   }
 
@@ -225,13 +237,19 @@
       showMsg($("quick-msg"), "Đã kích mở cửa (" + (r.data.pulse_ms / 1000).toFixed(1) + "s tự tắt)", "ok");
       loadLogs();
     } else {
-      showMsg($("quick-msg"), "Không mở được: " + (r.data.error || "Atom offline"), "err");
+      showMsg($("quick-msg"), "Không mở được: " + (r.data.error || "atom_offline"), "err");
+      refreshAdminStatus();
     }
   });
 
   $("lock-btn").addEventListener("click", async () => {
     const r = await api("/api/admin/door/lock", { method: "POST" });
-    showMsg($("quick-msg"), r.ok ? "Đã gửi lệnh ngắt Relay" : "Thất bại", r.ok ? "ok" : "err");
+    if (r.ok && r.data.ok) {
+      showMsg($("quick-msg"), "Đã gửi lệnh ngắt Relay", "ok");
+    } else {
+      showMsg($("quick-msg"), "Không ngắt được: " + (r.data.error || "atom_offline"), "err");
+      refreshAdminStatus();
+    }
   });
 
   $("sched-form").addEventListener("submit", async (e) => {

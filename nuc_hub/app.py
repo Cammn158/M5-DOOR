@@ -295,8 +295,11 @@ def api_admin_unlock(door_hub_sid: str | None = Cookie(default=None)):
 def api_admin_lock(door_hub_sid: str | None = Cookie(default=None)):
     user = _require_admin(door_hub_sid)
     ok_atom = bridge.lock()
+    if not ok_atom:
+        store.append_log(user, "admin_funnel", "atom_err", "Ngắt relay thất bại (atom_offline)")
+        return JSONResponse(status_code=503, content={"ok": False, "error": "atom_offline"})
     store.append_log(user, "admin_funnel", "lock", "Ngắt relay ngay lập tức")
-    return {"ok": ok_atom}
+    return {"ok": True}
 
 
 @app.post("/api/admin/schedule")
@@ -471,8 +474,11 @@ def api_device_unlock(body: DeviceUnlockRequest, x_device_token: str | None = He
 def api_device_lock(x_device_token: str | None = Header(default=None)):
     _require_device(x_device_token)
     ok = bridge.lock()
+    if not ok:
+        store.append_log("m5_desk", "m5_desk", "atom_err", "Ngắt relay thất bại (atom_offline)")
+        return JSONResponse(status_code=503, content={"ok": False, "error": "atom_offline"})
     store.append_log("m5_desk", "m5_desk", "lock", "Ngắt relay từ M5")
-    return {"ok": ok}
+    return {"ok": True}
 
 
 @app.post("/api/device/schedule")

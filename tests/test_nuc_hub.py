@@ -91,7 +91,34 @@ def test_atom_bridge_stream_parser() -> None:
     assert any(e.get("evt") == "door_unlock" and e.get("actor") == "Khang" for e in events)
 
 
+def test_atom_bridge_write_error_closes_serial() -> None:
+    class FailingSerial:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def write(self, _data: bytes) -> int:
+            raise OSError("I/O error")
+
+        def flush(self) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+    bridge = AtomSerialBridge(port_setting="none")
+    fake = FailingSerial()
+    bridge._ser = fake
+    bridge._online = True
+
+    ok, res = bridge.unlock(3000, "admin_funnel", "admin")
+    assert not ok and res.get("error") == "atom_offline"
+    assert fake.closed is True
+    assert bridge._ser is None
+    assert not bridge.is_online()
+
+
 if __name__ == "__main__":
     test_hub_store_policy_and_auth()
     test_atom_bridge_stream_parser()
-    print("[PASS] test_nuc_hub.py: HubStore policy/auth & AtomSerialBridge stream parser OK")
+    test_atom_bridge_write_error_closes_serial()
+    print("[PASS] test_nuc_hub.py: HubStore policy/auth & AtomSerialBridge tests OK")
