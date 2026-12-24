@@ -1,0 +1,7 @@
+dependencies:
+  idf:
+    version: ">=5.3.0"
+  espressif/esp32-camera: "^2.0.10"
+  espressif/esp-dl: "^3.0.0"
+  espressif/human_face_detect: "*"
+  espressif/human_face_recognition: "^0.3.4"

@@ -1,0 +1,25 @@
+# File duy nhất cần đặt trên Intel NUC (không cần copy source code hay firmware rời).
+# Cách dùng trên NUC:
+#   docker compose pull
+#   docker compose run --rm door-hub flash-atom
+#   docker compose up -d
+services:
+  door-hub:
+    image: ${DOOR_HUB_IMAGE:-ghcr.io/cammn158/door-nuc-hub:latest}
+    container_name: aclab-door-hub
+    restart: unless-stopped
+    ports:
+      - "${DOOR_HUB_PORT:-8080}:8080"
+    environment:
+      DOOR_HUB_HOST: "0.0.0.0"
+      DOOR_HUB_PORT: "8080"
+      DOOR_HUB_DATA_DIR: "/app/data"
+      DOOR_TZ_OFFSET_MIN: "${DOOR_TZ_OFFSET_MIN:-420}"
+      DOOR_DEVICE_TOKEN: "${DOOR_DEVICE_TOKEN:-aclab-m5-sync-2026}"
+      ATOM_PORT: "${ATOM_PORT:-auto}"
+    volumes:
+      - ./data:/app/data
+      - /dev:/dev
+    device_cgroup_rules:
+      - "c 166:* rmw"   # USB CDC ACM (/dev/ttyACM*) — AtomS3R-Cam USB-C
+      - "c 188:* rmw"   # USB Serial (/dev/ttyUSB*)

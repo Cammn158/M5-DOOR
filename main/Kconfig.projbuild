@@ -1,0 +1,50 @@
+menu "Door_M5 Lab Smart Door Configuration"
+
+    config DOOR_RELAY_GPIO
+        int "Door Relay GPIO number"
+        range 0 39
+        default 32
+        help
+            GPIO connected to the isolated opto-relay module controlling the 12V door lock.
+            Default is GPIO 32 (M5Stack Core2 Grove Port A Red).
+
+    config DOOR_RELAY_ACTIVE_LEVEL
+        int "Door Relay active logic level (0=LOW, 1=HIGH)"
+        range 0 1
+        default 1
+        help
+            Logic level that energizes the relay module (1 = Active HIGH, 0 = Active LOW).
+
+    config DOOR_RELAY_PULSE_MS
+        int "Default door relay unlock pulse duration (ms)"
+        range 1000 10000
+        default 3000
+        help
+            Default unlock pulse duration in milliseconds (1000 to 10000 ms).
+
+    config CAM_UART_SWAP_PINS
+        bool "Swap Core2 ExtPort Port C UART TX/RX pins (13/14)"
+        default n
+        help
+            Default (n) uses straight Grove cable mapping: TX=GPIO14, RX=GPIO13.
+            Enable (y) if using a custom crossover Grove cable.
+
+    config XIAOZHI_DEFAULT_URL
+        string "Default Xiaozhi Server Base URL"
+        default "https://aclab-3.tail700392.ts.net"
+        help
+            Default base URL for xiaozhi-esp32-server (OTA, WebSocket, Manager API).
+
+    config DEFAULT_AP_SETUP_SSID
+        string "Default Wi-Fi SoftAP Setup SSID"
+        default "ACLAB-Door-Setup"
+        help
+            Default SoftAP SSID broadcast on first boot or after recovery reset.
+
+    config DEFAULT_AP_SETUP_PASS
+        string "Default Wi-Fi SoftAP Setup Password"
+        default "12345678"
+        help
+            Default SoftAP password (minimum 8 characters for WPA2).
+
+endmenu

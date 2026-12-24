@@ -1,0 +1,47 @@
+services:
+  door-hub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aclab-door-hub:2.0
+    container_name: aclab-door-hub
+    restart: unless-stopped
+    ports:
+      - "${DOOR_HUB_PORT:-8080}:8080"
+    environment:
+      DOOR_HUB_HOST: "0.0.0.0"
+      DOOR_HUB_PORT: "8080"
+      DOOR_HUB_DATA_DIR: "/app/data"
+      DOOR_TZ_OFFSET_MIN: "${DOOR_TZ_OFFSET_MIN:-420}"
+      DOOR_DEVICE_TOKEN: "${DOOR_DEVICE_TOKEN:-aclab-m5-sync-2026}"
+      ATOM_PORT: "${ATOM_PORT:-auto}"
+    volumes:
+      # Persist config.json & access_log.jsonl across container rebuilds
+      - ./data:/app/data
+      # Allow hotplug USB-C reconnect of AtomS3R-Cam (/dev/ttyACM* / /dev/ttyUSB*)
+      - /dev:/dev
+    device_cgroup_rules:
+      - "c 166:* rmw"   # USB CDC ACM (/dev/ttyACM*) — ESP32-S3 native USB Serial/JTAG
+      - "c 188:* rmw"   # USB Serial (/dev/ttyUSB*)
+
+  # Optional sidecar: run Tailscale Funnel inside Docker with:
+  #   docker compose --profile funnel up -d --build
+  # (Skip this profile if Tailscale is already installed on the NUC host and run:
+  #   sudo tailscale funnel --bg 8080)
+  tailscale-funnel:
+    image: tailscale/tailscale:latest
+    container_name: aclab-door-funnel
+    profiles: ["funnel"]
+    restart: unless-stopped
+    hostname: "${TS_HOSTNAME:-aclab-door-nuc}"
+    environment:
+      TS_AUTHKEY: "${TS_AUTHKEY}"
+      TS_STATE_DIR: "/var/lib/tailscale"
+      TS_SERVE_CONFIG: "/config/serve-config.json"
+      TS_USERSPACE: "true"
+    volumes:
+      - ./tailscale/state:/var/lib/tailscale
+      - ./tailscale/serve-config.json:/config/serve-config.json:ro
+    depends_on:
+      door-hub:
+        condition: service_healthy

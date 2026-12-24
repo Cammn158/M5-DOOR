@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ACLAB Door M5 — Quản trị</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <h1>Quản trị Door M5</h1>
+      <div class="row">
+        <a class="btn btn-sec btn-sm" href="/">Cổng chính</a>
+        <button id="logout-btn" class="btn btn-err btn-sm hide" type="button">Đăng xuất</button>
+      </div>
+    </div>
+
+    <div id="login-box" class="card">
+      <h2>Đăng nhập Quản trị viên</h2>
+      <form id="login-form">
+        <label>Tên đăng nhập</label>
+        <input id="lg-user" value="admin" required>
+        <label>Mật khẩu</label>
+        <input id="lg-pass" type="password" required>
+        <div style="margin-top:12px">
+          <button type="submit" class="btn-ok">Đăng nhập</button>
+        </div>
+      </form>
+      <div id="lg-msg" class="msg"></div>
+    </div>
+
+    <div id="dash-box" class="hide">
+      <div id="pw-warn" class="msg warn">
+        Bạn đang dùng mật khẩu mặc định. Vui lòng đổi mật khẩu Admin ở tab <strong>Bảo mật &amp; Nhật ký</strong>.
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="t-wifi">1. Wi-Fi &amp; Mạng</button>
+        <button class="tab" data-tab="t-door">2. Cửa &amp; Lịch</button>
+        <button class="tab" data-tab="t-xz">3. Xiaozhi AI</button>
+        <button class="tab" data-tab="t-sec">4. Bảo mật &amp; Mặt</button>
+        <button class="tab" data-tab="t-sys">5. Hệ thống</button>
+      </div>
+
+      <!-- TAB 1: WIFI -->
+      <div id="t-wifi" class="pane active card">
+        <div class="row" style="justify-content:space-between">
+          <h2>Wi-Fi Dual (AP + STA)</h2>
+          <button id="wifi-scan-btn" type="button" class="btn-sec btn-sm">Quét Wi-Fi</button>
+        </div>
+        <div id="wifi-info" class="muted" style="margin-bottom:8px"></div>
+        <div id="wifi-scan-list" class="tbl-wrap" style="margin-bottom:10px"></div>
+        <form id="wifi-form">
+          <label class="chk"><input id="w-sta-en" type="checkbox"> Bật kết nối Wi-Fi trạm (STA)</label>
+          <div class="grid">
+            <div><label>STA SSID</label><input id="w-sta-ssid" maxlength="32"></div>
+            <div><label>STA Mật khẩu (để trống = giữ nguyên)</label><input id="w-sta-pass" type="password" maxlength="64"></div>
+            <div><label>AP SSID</label><input id="w-ap-ssid" maxlength="32"></div>
+            <div><label>AP Mật khẩu (&gt;=8 ký tự, trống = giữ nguyên)</label><input id="w-ap-pass" type="password" maxlength="64"></div>
+          </div>
+          <label>Chế độ SoftAP</label>
+          <select id="w-ap-mode">
+            <option value="0">0 — Luôn bật (AP + STA)</option>
+            <option value="1">1 — Chỉ bật khi chưa có STA</option>
+            <option value="2">2 — Dự phòng khi mất STA</option>
+          </select>
+          <div style="margin-top:12px"><button type="submit">Lưu &amp; Áp dụng Wi-Fi</button></div>
+        </form>
+        <div id="wifi-msg" class="msg"></div>
+      </div>
+
+      <!-- TAB 2: DOOR / SCHEDULE / RELAY -->
+      <div id="t-door" class="pane card">
+        <h2>Điều khiển &amp; Lịch mở cửa</h2>
+        <div class="row" style="margin-bottom:12px;align-items:center">
+          <button id="override-btn" type="button" class="btn-warn">Mở cửa (Admin Override)</button>
+          <button id="lock-btn" type="button" class="btn-err">Khóa cửa ngay</button>
+          <span id="latch-badge" class="badge b-info">Trạng thái: --</span>
+        </div>
+        <form id="sched-form">
+          <label class="chk"><input id="s-lockdown" type="checkbox"> <strong>KHÓA KHẨN CẤP (Lockdown)</strong> — Chặn mọi PIN &amp; Face</label>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr><th>Ngày</th><th>Mở</th><th>Giờ mở</th><th>Giờ đóng</th></tr></thead>
+              <tbody id="sched-rows"></tbody>
+            </table>
+          </div>
+          <div style="margin-top:10px"><button type="submit">Lưu Lịch &amp; Lockdown</button></div>
+        </form>
+        <h3>Cấu hình Relay khóa điện</h3>
+        <form id="relay-form" class="grid">
+          <div><label>GPIO Relay</label><input id="r-gpio" type="number" min="0" max="39"></div>
+          <div><label>Mức kích (Active Level)</label>
+            <select id="r-lvl"><option value="1">1 — Active HIGH</option><option value="0">0 — Active LOW</option></select>
+          </div>
+          <div><label>Thời gian mở (ms: 1000–10000)</label><input id="r-pulse" type="number" min="1000" max="10000"></div>
+          <div style="grid-column:1/-1"><label class="chk"><input id="r-latch" type="checkbox"> <strong>Chế độ khóa từ (First-Person Latch):</strong> Mở lần đầu → Giữ mở liên tục tới hết giờ (tự khóa khi hết giờ / Lockdown / bấm Khóa)</label></div>
+          <div style="align-self:end"><button type="submit">Lưu Relay</button></div>
+        </form>
+        <h3>Kết nối NUC Hub &amp; AtomS3R-Cam (Cửa chính)</h3>
+        <form id="hub-form" class="grid">
+          <div style="grid-column:1/-1"><label class="chk"><input id="h-en" type="checkbox"> <strong>Bật chế độ NUC Hub</strong> (M5 đặt tại bàn gửi lệnh mở cửa tới NUC &rarr; AtomS3R-Cam)</label></div>
+          <div><label>NUC Hub URL (LAN / Funnel)</label><input id="h-url" maxlength="159" placeholder="http://192.168.1.50:8080"></div>
+          <div><label>Device Token (trống/*** = giữ nguyên)</label><input id="h-tok" type="password" maxlength="63" placeholder="aclab-m5-sync-2026"></div>
+          <div style="align-self:end"><button type="submit">Lưu NUC Hub</button></div>
+        </form>
+        <div id="hub-info" class="muted" style="margin-top:6px"></div>
+        <div id="door-msg" class="msg"></div>
+      </div>
+
+      <!-- TAB 3: XIAOZHI -->
+      <div id="t-xz" class="pane card">
+        <div class="row" style="justify-content:space-between">
+          <h2>Trợ lý Xiaozhi AI</h2>
+          <a id="xz-mgr-link" class="btn btn-sec btn-sm" href="https://aclab-3.tail700392.ts.net/#/" target="_blank" rel="noopener">Mở Manager Portal</a>
+        </div>
+        <form id="xz-form">
+          <div class="grid">
+            <div><label>OTA URL</label><input id="xz-ota" maxlength="159" placeholder="https://aclab-3.tail700392.ts.net/xiaozhi/ota/"></div>
+            <div><label>WebSocket URL</label><input id="xz-ws" maxlength="159" placeholder="wss://aclab-3.tail700392.ts.net/xiaozhi/v1/"></div>
+            <div><label>Manager API URL</label><input id="xz-mgr" maxlength="159" placeholder="https://aclab-3.tail700392.ts.net"></div>
+            <div><label>Manager API Token</label><input id="xz-tok" type="password" maxlength="127" placeholder="Để trống hoặc *** để giữ nguyên"></div>
+            <div><label>Agent ID</label><input id="xz-agent" maxlength="63"></div>
+            <div><label>Voice ID</label><input id="xz-voice" maxlength="63"></div>
+            <div><label>Âm lượng loa (0–100)</label><input id="xz-vol" type="number" min="0" max="100"></div>
+            <div><label>Độ sáng LCD (0–100)</label><input id="xz-bri" type="number" min="0" max="100"></div>
+          </div>
+          <label>System Prompt (Vai trò trợ lý)</label>
+          <textarea id="xz-prompt" rows="3" maxlength="511"></textarea>
+          <div class="row" style="margin-top:12px">
+            <button type="submit">Lưu cấu hình Xiaozhi</button>
+            <button id="xz-sync-btn" type="button" class="btn-ok">Đồng bộ Agent lên Server</button>
+          </div>
+        </form>
+        <div id="xz-msg" class="msg"></div>
+      </div>
+
+      <!-- TAB 4: SECURITY, FACES & LOGS -->
+      <div id="t-sec" class="pane card">
+        <h2>Bảo mật &amp; Tài khoản</h2>
+        <form id="sec-form" class="grid">
+          <div><label>PIN thành viên mới (4–16 ký tự)</label><input id="sec-pin" type="password" maxlength="16" placeholder="Để trống nếu không đổi"></div>
+          <div><label>Mật khẩu Admin mới</label><input id="sec-apw" type="password" maxlength="64" placeholder="Để trống nếu không đổi"></div>
+          <div><label>Số lần sai tối đa</label><input id="sec-att" type="number" min="1" max="20" value="5"></div>
+          <div><label>Thời gian khóa (giây)</label><input id="sec-lock" type="number" min="30" max="3600" value="300"></div>
+          <div style="align-self:end"><button type="submit">Cập nhật Bảo mật</button></div>
+        </form>
+
+        <h3>Nhận diện khuôn mặt (AtomS3R-Cam)</h3>
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <span id="cam-state" class="badge b-info">Cam: --</span>
+          <label class="chk"><input id="face-auto" type="checkbox"> Cho phép tự mở cửa theo lịch</label>
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <label class="chk"><input id="face-any" type="checkbox"> Chỉ cần phát hiện mặt người trong giờ mở cửa (không cần đăng ký)</label>
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <label style="margin:0;white-space:nowrap">Góc xoay cam</label>
+          <select id="face-rot" style="width:auto;min-width:110px">
+            <option value="0">0°</option>
+            <option value="90">90° CW</option>
+            <option value="180">180°</option>
+            <option value="270">270° CCW</option>
+          </select>
+          <label style="margin:0;white-space:nowrap">Ngưỡng khớp</label>
+          <input id="face-conf" type="number" min="0.30" max="0.95" step="0.01" value="0.58" style="width:82px">
+          <button id="face-cfg-btn" type="button" class="btn-sec btn-sm">Lưu</button>
+        </div>
+        <form id="face-enroll-form" class="row" style="margin-bottom:8px">
+          <input id="face-name" maxlength="31" placeholder="Tên thành viên mới..." style="flex:1" required>
+          <button id="cam-prev-btn" type="button" class="btn-sec">Xem cam</button>
+          <button type="submit" class="btn-ok">Đăng ký mặt</button>
+        </form>
+        <div id="cam-prev-box" class="hide" style="text-align:center;margin:8px 0">
+          <img id="cam-prev-img" alt="Camera preview" style="width:100%;max-width:320px;border-radius:8px;border:1px solid var(--bd);background:#000;min-height:180px;object-fit:contain">
+          <div id="cam-prev-st" class="muted" style="font-size:.82rem;margin-top:4px">Đang chờ ảnh từ AtomS3R-Cam...</div>
+        </div>
+        <div class="tbl-wrap">
+          <table><thead><tr><th>ID</th><th>Tên</th><th>Thời gian</th><th></th></tr></thead><tbody id="face-rows"></tbody></table>
+        </div>
+
+        <h3>Nhật ký ra/vào (tối đa 100 dòng)</h3>
+        <div class="row" style="margin-bottom:8px">
+          <button id="logs-ref-btn" type="button" class="btn-sec btn-sm">Tải lại</button>
+          <a class="btn btn-sec btn-sm" href="/api/admin/logs?format=csv">Xuất CSV</a>
+          <button id="logs-clr-btn" type="button" class="btn-err btn-sm">Xóa nhật ký</button>
+        </div>
+        <div class="tbl-wrap">
+          <table><thead><tr><th>Thời gian</th><th>Đối tượng</th><th>Cách</th><th>Kết quả</th><th>Chi tiết</th></tr></thead><tbody id="log-rows"></tbody></table>
+        </div>
+        <div id="sec-msg" class="msg"></div>
+      </div>
+
+      <!-- TAB 5: SYSTEM -->
+      <div id="t-sys" class="pane card">
+        <h2>Hệ thống &amp; Bảo trì</h2>
+        <div class="grid" style="margin-bottom:12px">
+          <div class="kv"><small>Pin AXP192</small><strong id="sys-batt">--</strong></div>
+          <div class="kv"><small>RAM / PSRAM trống</small><strong id="sys-mem">--</strong></div>
+          <div class="kv"><small>Đồng hồ RTC BM8563</small><strong id="sys-rtc">--</strong></div>
+        </div>
+
+        <h3>Đồng bộ / Chỉnh thời gian RTC</h3>
+        <div class="row" style="margin-bottom:8px">
+          <button id="ntp-btn" type="button">Đồng bộ NTP ngay</button>
+          <button id="now-btn" type="button" class="btn-sec">Lấy giờ thiết bị này</button>
+        </div>
+        <div class="row">
+          <input id="manual-dt" type="datetime-local" style="flex:1">
+          <button id="set-dt-btn" type="button" class="btn-ok">Đặt giờ thủ công</button>
+        </div>
+
+        <h3>Sao lưu &amp; Khôi phục</h3>
+        <div class="row">
+          <a class="btn btn-sec" href="/api/admin/system/backup">Tải Backup JSON</a>
+          <input id="bk-file" type="file" accept=".json" style="flex:1">
+          <button id="bk-up-btn" type="button">Khôi phục</button>
+        </div>
+
+        <h3>Cập nhật Firmware OTA (.bin)</h3>
+        <div class="row">
+          <input id="ota-file" type="file" accept=".bin" style="flex:1">
+          <button id="ota-btn" type="button" class="btn-warn">Nạp Firmware</button>
+        </div>
+
+        <h3>Khôi phục cài đặt gốc</h3>
+        <button id="reset-btn" type="button" class="btn-err">Factory Reset &amp; Khởi động lại</button>
+        <div id="sys-msg" class="msg"></div>
+      </div>
+    </div>
+  </div>
+  <script src="/js/admin.js"></script>
+</body>
+</html>

@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ACLAB Door Hub — Quản trị NUC</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <h1>Quản trị NUC Door Hub</h1>
+      <div class="row">
+        <a class="btn btn-sec btn-sm" href="/">Cổng mở cửa</a>
+        <button id="logout-btn" class="btn btn-err btn-sm hide" type="button">Đăng xuất</button>
+      </div>
+    </div>
+
+    <div id="login-box" class="card">
+      <h2>Đăng nhập Quản trị viên</h2>
+      <form id="login-form">
+        <label>Tên đăng nhập</label>
+        <input id="lg-user" value="admin" required>
+        <label>Mật khẩu</label>
+        <input id="lg-pass" type="password" required>
+        <div style="margin-top:12px">
+          <button type="submit" class="btn-ok">Đăng nhập</button>
+        </div>
+      </form>
+      <div id="lg-msg" class="msg"></div>
+    </div>
+
+    <div id="dash-box" class="hide">
+      <div id="pw-warn" class="msg warn">
+        Bạn đang dùng mật khẩu mặc định (<code>admin / aclab2026</code>). Hãy đổi mật khẩu ngay ở tab <strong>Bảo mật &amp; M5</strong>!
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <span id="adm-atom" class="badge b-info">Atom USB: --</span>
+            <span id="adm-sched" class="badge b-info">Trạng thái: --</span>
+          </div>
+          <span id="adm-clock" class="muted">--:--:--</span>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button id="override-btn" type="button" class="btn-ok">Mở cửa ngay (Override 3s)</button>
+          <button id="lock-btn" type="button" class="btn-err">Ngắt Relay ngay</button>
+        </div>
+        <div id="quick-msg" class="msg"></div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="t-sched">1. Lịch &amp; Relay Atom</button>
+        <button class="tab" data-tab="t-faces">2. Khuôn mặt &amp; Camera</button>
+        <button class="tab" data-tab="t-sec">3. Bảo mật &amp; Đồng bộ M5</button>
+        <button class="tab" data-tab="t-logs">4. Nhật ký</button>
+      </div>
+
+      <!-- TAB 1: SCHEDULE & RELAY -->
+      <div id="t-sched" class="pane active card">
+        <h2>Lịch mở cửa tự động (Đồng bộ xuống AtomS3R-Cam)</h2>
+        <form id="sched-form">
+          <label class="chk"><input id="s-lockdown" type="checkbox"> <strong>KHÓA KHẨN CẤP (Lockdown)</strong> — Chặn toàn bộ mở bằng khuôn mặt &amp; PIN</label>
+          <div class="tbl-wrap">
+            <table>
+              <thead><tr><th>Ngày</th><th>Mở</th><th>Giờ mở</th><th>Giờ đóng</th></tr></thead>
+              <tbody id="sched-rows"></tbody>
+            </table>
+          </div>
+          <div style="margin-top:10px"><button type="submit">Lưu Lịch &amp; Đồng bộ Atom</button></div>
+        </form>
+
+        <h3>Cấu hình Relay trên AtomS3R-Cam (Grove Port A)</h3>
+        <p class="muted" style="margin-top:0">
+          Cắm thẳng M5 Relay Unit (U023) vào Grove Port A của AtomS3R-Cam dùng <strong>GPIO 2 (dây Vàng)</strong>, Active HIGH, xung tự tắt sau 3000ms.
+        </p>
+        <form id="relay-form" class="grid">
+          <div>
+            <label>GPIO Relay (AtomS3R-Cam)</label>
+            <select id="r-gpio">
+              <option value="2">GPIO 2 — Grove Port A Vàng (M5 Relay Unit)</option>
+              <option value="1">GPIO 1 — Grove Port A Trắng</option>
+              <option value="5">GPIO 5 — Header đáy</option>
+              <option value="6">GPIO 6 — Header đáy</option>
+              <option value="7">GPIO 7 — Header đáy</option>
+              <option value="8">GPIO 8 — Header đáy</option>
+              <option value="38">GPIO 38 — Header đáy</option>
+              <option value="39">GPIO 39 — Header đáy</option>
+            </select>
+          </div>
+          <div>
+            <label>Mức kích (Active Level)</label>
+            <select id="r-lvl">
+              <option value="1">1 — Active HIGH</option>
+              <option value="0">0 — Active LOW</option>
+            </select>
+          </div>
+          <div>
+            <label>Thời gian kích xung tự ngắt (ms: 300–10000)</label>
+            <input id="r-pulse" type="number" min="300" max="10000" value="3000">
+          </div>
+          <div style="align-self:end"><button type="submit">Lưu Relay &amp; Đồng bộ Atom</button></div>
+        </form>
+        <div id="sched-msg" class="msg"></div>
+      </div>
+
+      <!-- TAB 2: FACES & CAMERA -->
+      <div id="t-faces" class="pane card">
+        <h2>Thuật toán nhận diện khuôn mặt trên AtomS3R-Cam</h2>
+        <form id="face-pol-form" class="grid">
+          <div style="grid-column:1/-1">
+            <label class="chk"><input id="f-auto" type="checkbox"> <strong>Tự động kích Relay 3s khi nhận diện đúng thành viên trong lịch</strong></label>
+          </div>
+          <div>
+            <label>Ngưỡng nhận diện (0.30 – 0.99)</label>
+            <input id="f-conf" type="number" step="0.01" min="0.30" max="0.99" value="0.58">
+          </div>
+          <div>
+            <label>Cooldown chống mở lặp (ms)</label>
+            <input id="f-cool" type="number" min="500" max="60000" value="5000">
+          </div>
+          <div>
+            <label>Góc xoay Camera (độ)</label>
+            <select id="f-rot">
+              <option value="0">0°</option>
+              <option value="90">90° CW (Mặc định)</option>
+              <option value="180">180°</option>
+              <option value="270">270° CW</option>
+            </select>
+          </div>
+          <div style="align-self:end"><button type="submit">Lưu thuật toán Face</button></div>
+        </form>
+
+        <h3>Đăng ký khuôn mặt mới &amp; Live Preview</h3>
+        <div class="row">
+          <input id="enroll-name" type="text" maxlength="30" placeholder="Tên thành viên (VD: Khang)" style="max-width:260px">
+          <button id="enroll-btn" type="button" class="btn-ok">Bắt đầu đăng ký (15s)</button>
+          <button id="preview-btn" type="button" class="btn-sec">Bật/Tắt Preview</button>
+        </div>
+        <img id="cam-preview" class="hide" alt="Camera preview">
+        <div id="face-msg" class="msg"></div>
+
+        <h3>Danh sách khuôn mặt đã lưu trong AtomS3R-Cam</h3>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>Tên</th><th>Thao tác</th></tr></thead>
+            <tbody id="face-rows"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 3: SECURITY & M5 SYNC -->
+      <div id="t-sec" class="pane card">
+        <h2>Bảo mật &amp; Đồng bộ với M5Stack Core2 tại bàn</h2>
+        <div class="grid">
+          <form id="pin-set-form">
+            <h3>Đổi mã PIN thành viên (Funnel)</h3>
+            <label>Mã PIN mới (4–16 ký tự)</label>
+            <input id="new-pin" type="password" maxlength="16" required>
+            <div style="margin-top:8px"><button type="submit">Lưu PIN</button></div>
+          </form>
+          <form id="pass-set-form">
+            <h3>Đổi mật khẩu Admin</h3>
+            <label>Mật khẩu mới (&ge; 6 ký tự)</label>
+            <input id="new-pass" type="password" minlength="6" required>
+            <div style="margin-top:8px"><button type="submit">Lưu mật khẩu</button></div>
+          </form>
+        </div>
+
+        <form id="tok-form" style="margin-top:14px">
+          <h3>Device Token đồng bộ M5Stack Core2 (Header <code>X-Device-Token</code>)</h3>
+          <p class="muted" style="margin-top:0">Dán đúng chuỗi token này cùng địa chỉ LAN của NUC (VD <code>http://192.168.1.50:8080</code>) vào trang <code>/admin</code> trên M5Stack Core2.</p>
+          <div class="row">
+            <input id="dev-tok" type="text" maxlength="63" style="max-width:360px">
+            <button type="submit">Cập nhật Token</button>
+          </div>
+        </form>
+        <div id="sec-msg" class="msg"></div>
+      </div>
+
+      <!-- TAB 4: LOGS -->
+      <div id="t-logs" class="pane card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h2 style="margin:0">Nhật ký ra vào (Atom + Funnel + M5)</h2>
+          <div class="row">
+            <button id="logs-refresh" type="button" class="btn-sec btn-sm">Làm mới</button>
+            <a class="btn btn-sm" href="/api/admin/logs.csv">Xuất CSV</a>
+            <button id="logs-clear" type="button" class="btn-err btn-sm">Xóa log</button>
+          </div>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>Thời gian</th><th>Tác nhân</th><th>Phương thức</th><th>Kết quả</th><th>Chi tiết</th></tr></thead>
+            <tbody id="log-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

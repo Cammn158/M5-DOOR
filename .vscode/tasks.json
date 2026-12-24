@@ -1,0 +1,36 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Door_M5: Build Web UI (www_fs.bin)",
+      "type": "shell",
+      "command": "py",
+      "args": ["scripts/build_web_fs.py"],
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Door_M5: Flash Web UI Only (Core2 COM13)",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "scripts/flash_web_only.ps1",
+        "-Port",
+        "${input:core2Port}"
+      ],
+      "group": "none",
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "core2Port",
+      "type": "promptString",
+      "description": "Cổng COM của M5Stack Core2 (mặc định COM13)",
+      "default": "COM13"
+    }
+  ]
+}

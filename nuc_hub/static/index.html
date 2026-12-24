@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ACLAB Door — Mở Cửa Từ Xa (NUC Funnel)</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <h1>ACLAB Smart Door — Cổng Mở Cửa Từ Xa</h1>
+      <a class="btn btn-sec btn-sm" href="/admin">Quản trị (/admin)</a>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <span id="st-badge" class="badge b-info">Đang tải...</span>
+          <span id="atom-badge" class="badge b-info">Atom: --</span>
+        </div>
+        <span id="st-clock" class="muted">--:--:--</span>
+      </div>
+      <div id="st-hours" class="muted" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Mở cửa bằng mã PIN thành viên</h2>
+      <p class="muted" style="margin-top:0">
+        Relay cửa chính (AtomS3R-Cam) sẽ tự kích mở 3 giây rồi tự động đóng ngắt an toàn.
+      </p>
+      <form id="pin-form">
+        <label for="pin-input">Mã PIN Lab</label>
+        <input id="pin-input" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="Nhập mã PIN..." required>
+        <div style="margin-top:12px">
+          <button type="submit" class="btn-ok" style="width:100%">Mở cửa ngay</button>
+        </div>
+      </form>
+      <div id="pin-msg" class="msg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Bấm chuông gọi người tại bàn M5</h2>
+      <form id="bell-form">
+        <label for="bell-input">Lời nhắn ngắn (không bắt buộc)</label>
+        <input id="bell-input" type="text" maxlength="60" placeholder="VD: Giao hàng / Khách tới thăm Lab">
+        <div style="margin-top:10px">
+          <button type="submit" class="btn-warn">Bấm chuông</button>
+        </div>
+      </form>
+      <div id="bell-msg" class="msg"></div>
+    </div>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
