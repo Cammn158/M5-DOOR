@@ -5,6 +5,10 @@ managed_components/
 atoms3r_cam/.pio/
 atoms3r_cam/build/
 atoms3r_cam/managed_components/
+waveshare_4b/.pio/
+waveshare_4b/build/
+waveshare_4b/managed_components/
+waveshare_4b/backup_stock_xiaozhi/
 *.bin
 !nuc_hub/firmware/atoms3r_cam/*.bin
 

@@ -358,4 +358,87 @@
   });
 
   loadOverview();
+
+  // ---- Atomic Echo Base: TTS Speak, Volume & 2-Way Browser Intercom ----
+  async function speakOutside(text) {
+    if (!text) return;
+    const r = await api("/api/admin/audio/speak", { method: "POST", body: JSON.stringify({ text }) });
+    showMsg($("audio-msg"), r.ok ? ("Đã phát: " + text) : "Phát âm thanh thất bại", r.ok ? "ok" : "err");
+  }
+  if ($("say-btn")) {
+    $("say-btn").addEventListener("click", () => {
+      const t = $("say-text").value.trim();
+      if (t) { speakOutside(t); $("say-text").value = ""; }
+    });
+  }
+  if ($("quick-say-1")) $("quick-say-1").addEventListener("click", () => speakOutside("Đợi một chút, mình ra mở cửa ngay!"));
+  if ($("quick-say-2")) $("quick-say-2").addEventListener("click", () => speakOutside("Vui lòng để đồ trước cửa, xin cảm ơn!"));
+  if ($("vol-btn")) {
+    $("vol-btn").addEventListener("click", async () => {
+      const v = parseInt($("atom-vol").value, 10) || 85;
+      const r = await api("/api/admin/audio/volume", { method: "POST", body: JSON.stringify({ volume: v }) });
+      showMsg($("audio-msg"), r.ok ? ("Đã chỉnh âm lượng loa cửa: " + v + "%") : "Lỗi chỉnh âm lượng", r.ok ? "ok" : "err");
+    });
+  }
+
+  let icWs = null, icCtx = null, icStream = null, icProc = null, icNextTime = 0;
+  async function stopIntercom() {
+    if (icWs) { try { icWs.close(); } catch (_) {} icWs = null; }
+    if (icProc) { try { icProc.disconnect(); } catch (_) {} icProc = null; }
+    if (icStream) { icStream.getTracks().forEach((t) => t.stop()); icStream = null; }
+    if (icCtx) { try { await icCtx.close(); } catch (_) {} icCtx = null; }
+    if ($("intercom-btn")) {
+      $("intercom-btn").textContent = "Bật Đàm thoại 2 chiều";
+      $("intercom-btn").className = "btn-ok";
+    }
+  }
+  async function startIntercom() {
+    const proto = location.protocol === "https:" ? "wss://" : "ws://";
+    icWs = new WebSocket(proto + location.host + "/ws/intercom");
+    icWs.binaryType = "arraybuffer";
+    icCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+    icNextTime = icCtx.currentTime;
+    icWs.onmessage = (ev) => {
+      if (!(ev.data instanceof ArrayBuffer) || !icCtx) return;
+      const i16 = new Int16Array(ev.data);
+      const buf = icCtx.createBuffer(1, i16.length, 16000);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < i16.length; i++) ch[i] = i16[i] / 32768.0;
+      const src = icCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(icCtx.destination);
+      const now = icCtx.currentTime;
+      if (icNextTime < now) icNextTime = now + 0.04;
+      src.start(icNextTime);
+      icNextTime += buf.duration;
+    };
+    icWs.onclose = () => stopIntercom();
+    try {
+      icStream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      const micSrc = icCtx.createMediaStreamSource(icStream);
+      icProc = icCtx.createScriptProcessor(1024, 1, 1);
+      icProc.onaudioprocess = (e) => {
+        if (!icWs || icWs.readyState !== 1) return;
+        const f32 = e.inputBuffer.getChannelData(0);
+        const i16 = new Int16Array(f32.length);
+        for (let i = 0; i < f32.length; i++) {
+          const s = Math.max(-1, Math.min(1, f32[i]));
+          i16[i] = s < 0 ? s * 32768 : s * 32767;
+        }
+        icWs.send(i16.buffer);
+      };
+      micSrc.connect(icProc);
+      icProc.connect(icCtx.destination);
+    } catch (_) {
+      showMsg($("audio-msg"), "Đang nghe ngoài cửa (trình duyệt cần HTTPS để bật Mic)", "ok");
+    }
+    $("intercom-btn").textContent = "Tắt Đàm thoại 2 chiều";
+    $("intercom-btn").className = "btn-err";
+    showMsg($("audio-msg"), "Đang kết nối đàm thoại 2 chiều với Atom ngoài cửa...", "ok");
+  }
+  if ($("intercom-btn")) {
+    $("intercom-btn").addEventListener("click", () => {
+      if (icWs) stopIntercom(); else startIntercom();
+    });
+  }
 })();

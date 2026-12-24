@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ACLAB Door M5 — Cổng ra vào</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div class="wrap">
+    <div class="hdr">
+      <h1>ACLAB Smart Door</h1>
+      <a class="btn btn-sec btn-sm" href="/admin">Quản trị</a>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <small class="muted">Thời gian RTC</small>
+          <div id="rtc-clock" style="font-size:1.2rem;font-weight:700">--:--:--</div>
+        </div>
+        <span id="door-badge" class="badge b-info">Đang tải...</span>
+      </div>
+      <div class="grid" style="margin-top:10px">
+        <div class="kv"><small>Giờ mở cửa hôm nay</small><strong id="today-hours">--</strong></div>
+        <div class="kv"><small>Trợ lý Xiaozhi AI</small><strong id="xz-status">--</strong></div>
+        <div class="kv"><small>Mạng Wi-Fi</small><strong id="net-status">--</strong></div>
+        <div class="kv"><small>Face Cam (AtomS3R)</small><strong id="cam-status">--</strong></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Mở cửa bằng mã PIN</h2>
+      <form id="pin-form">
+        <label for="pin-input">Mã PIN thành viên (4–16 ký tự)</label>
+        <div class="row">
+          <input id="pin-input" type="password" inputmode="numeric" minlength="4" maxlength="16" placeholder="Nhập mã PIN..." style="flex:1" required>
+          <button id="pin-btn" type="submit" class="btn-ok">Mở cửa</button>
+          <button id="lock-pin-btn" type="button" class="btn-err hide">Khóa cửa</button>
+        </div>
+      </form>
+      <div id="pin-msg" class="msg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Chuông cửa</h2>
+      <div class="row">
+        <input id="bell-note" type="text" maxlength="60" placeholder="Lời nhắn ngắn (tùy chọn)..." style="flex:1">
+        <button id="bell-btn" type="button" class="btn-warn">Bấm chuông</button>
+      </div>
+      <div id="bell-msg" class="msg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Hướng dẫn nói chuyện với Xiaozhi AI</h2>
+      <p class="muted" style="margin:0">
+        Chạm và <strong>giữ màn hình M5Stack Core2</strong> tối thiểu 0.2 giây cho đến khi nghe tiếng bíp, nói câu hỏi về lịch mở cửa hoặc nhờ bấm chuông, sau đó thả tay để trợ lý phản hồi.
+      </p>
+    </div>
+  </div>
+  <script src="/js/portal.js"></script>
+</body>
+</html>

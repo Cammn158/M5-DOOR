@@ -21,7 +21,10 @@
     return data;
   }
 
+  let hubTimer = null;
+
   function showLogin() {
+    if (hubTimer) { clearInterval(hubTimer); hubTimer = null; }
     $("login-box").classList.remove("hide");
     $("dash-box").classList.add("hide");
     $("logout-btn").classList.add("hide");
@@ -33,6 +36,7 @@
     $("logout-btn").classList.remove("hide");
     $("pw-warn").classList.toggle("show", !!mustChange);
     loadAll();
+    if (!hubTimer) hubTimer = setInterval(refreshHubStatus, 5000);
   }
 
   function hhmmToTime(v) {
@@ -148,6 +152,16 @@
       : "Đang dùng Relay cục bộ (tắt NUC Hub).";
   }
 
+  async function refreshHubStatus() {
+    if ($("dash-box").classList.contains("hide")) return;
+    try {
+      const h = await api("/api/admin/hub");
+      $("hub-info").textContent = h.enabled
+        ? ("NUC: " + (h.hub_online ? "Online" : "Offline") + " | AtomS3R-Cam: " + (h.atom_online ? "Online" : "Offline"))
+        : "Đang dùng Relay cục bộ (tắt NUC Hub).";
+    } catch (_) {}
+  }
+
   $("hub-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
@@ -161,8 +175,10 @@
         })
       });
       $("h-tok").value = "";
-      msg("door-msg", true, "Đã lưu cấu hình NUC Hub.");
-      loadDoor();
+      msg("door-msg", true, "Đã lưu cấu hình NUC Hub. Đang kiểm tra kết nối...");
+      await loadDoor();
+      setTimeout(refreshHubStatus, 2500);
+      setTimeout(refreshHubStatus, 5500);
     } catch (e) { msg("door-msg", false, e.message); }
   });
 

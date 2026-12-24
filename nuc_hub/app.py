@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from atom_bridge import AtomSerialBridge
 from config import HubStore
+from voice_engine import VoiceEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("nuc_hub")
@@ -36,11 +38,27 @@ def _on_atom_event(evt: dict[str, Any]) -> None:
             detail = f"Khuôn mặt khớp ({conf:.2f}) — Relay {pms}ms"
             store.append_log(actor, "face", "unlock_ok", detail)
             store.record_event("face_unlock", actor, detail)
+            voice.greet_member(actor)
     elif kind == "door_denied":
         actor = str(evt.get("actor", "face"))
         reason = str(evt.get("reason", "denied"))
         store.append_log(actor, "face", f"denied_{reason}", f"Từ chối mở cửa ({reason})")
         store.record_event("face_denied", actor, f"Bị từ chối: {reason}")
+        voice.announce_denied(reason)
+    elif kind == "unknown":
+        # Gently remind unrecognized visitors if outside or standing in front of camera
+        allowed, _today, _reason = store.evaluate_schedule()
+        if not allowed:
+            voice.announce_security_alert("Đang ngoài giờ mở cửa, khu vực được giám sát.")
+        else:
+            voice.announce_unknown_face()
+    elif kind == "voice_trigger":
+        voice.trigger_voice_doorbell(duration_sec=4.0)
+
+
+def _on_doorbell_voice(msg: str) -> None:
+    store.append_log("Khách ngoài cửa", "voice_bell", "bell", msg)
+    store.record_event("bell", "Khách ngoài cửa (Giọng nói)", msg)
 
 
 bridge = AtomSerialBridge(
@@ -50,12 +68,21 @@ bridge = AtomSerialBridge(
     tz_provider=lambda: int(store.get_config().get("tz_offset_min", 420)),
 )
 
+voice = VoiceEngine(
+    bridge=bridge,
+    data_dir=Path(os.environ.get("DOOR_HUB_DATA_DIR", str(Path(__file__).resolve().parent / "data"))),
+    on_doorbell_voice=_on_doorbell_voice,
+)
+bridge.set_on_mic_pcm(voice.on_atom_mic_pcm)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    voice.start()
     bridge.start()
     yield
     bridge.stop()
+    voice.stop()
 
 
 app = FastAPI(title="ACLAB NUC Door Hub", version="2.0.0", lifespan=lifespan)
@@ -99,6 +126,8 @@ def _status_payload() -> dict[str, Any]:
         "atom_online": atom["online"],
         "atom_port": atom["port"],
         "atom_fw": atom["fw"],
+        "atom_audio": bool((atom.get("status") or {}).get("audio_ok", False)),
+        "intercom_active": voice.has_intercom_clients(),
         "enrolled_faces": atom["faces_count"],
         "relay": cfg["relay"],
         "face": cfg["face"],
@@ -148,6 +177,8 @@ def api_member_unlock(body: PinRequest, req: Request):
     if not ok_pin:
         lock_sec = store.record_auth_failure(f"pin:{ip}")
         store.append_log(ip, "pin_funnel", "bad_pin", "Sai mã PIN")
+        if lock_sec > 0:
+            voice.announce_security_alert()
         return JSONResponse(
             status_code=401,
             content={"ok": False, "error": "bad_pin", "lockout_sec": lock_sec, "message": "Mã PIN không đúng"},
@@ -171,6 +202,7 @@ def api_member_unlock(body: PinRequest, req: Request):
 
     store.append_log(ip, "pin_funnel", "unlock_ok", f"Mở cửa từ xa (Relay {pulse_ms}ms)")
     store.record_event("remote_unlock", "Thành viên (Funnel)", f"Mở cửa bằng PIN ({pulse_ms}ms)")
+    voice.announce_remote_unlock()
     return {"ok": True, "pulse_ms": pulse_ms, "message": f"Đã mở cửa ({pulse_ms/1000:.1f}s tự đóng)"}
 
 
@@ -288,6 +320,7 @@ def api_admin_unlock(door_hub_sid: str | None = Cookie(default=None)):
         return JSONResponse(status_code=503, content={"ok": False, "error": res.get("error", "atom_offline")})
     store.append_log(user, "admin_funnel", "unlock_ok", f"Admin mở từ xa ({pulse_ms}ms)")
     store.record_event("remote_unlock", f"Admin ({user})", f"Mở cửa từ xa ({pulse_ms}ms)")
+    voice.announce_remote_unlock()
     return {"ok": True, "pulse_ms": pulse_ms}
 
 
@@ -467,6 +500,7 @@ def api_device_unlock(body: DeviceUnlockRequest, x_device_token: str | None = He
         return JSONResponse(status_code=503, content={"ok": False, "error": res.get("error", "atom_offline")})
     store.append_log(body.actor, "m5_desk", "unlock_ok", f"Mở từ bàn M5 (Relay {pulse_ms}ms)")
     store.record_event("m5_unlock", body.actor, f"Mở cửa từ bàn M5 ({pulse_ms}ms)")
+    voice.announce_remote_unlock()
     return {"ok": True, "pulse_ms": pulse_ms}
 
 
@@ -503,6 +537,87 @@ def api_device_relay(body: RelayUpdateRequest, x_device_token: str | None = Head
     synced = bridge.sync_time_and_policy()
     store.append_log("m5_desk", "m5_sync", "relay", f"M5 đồng bộ relay GPIO={body.gpio}, pulse={body.pulse_ms}ms")
     return {"ok": True, "atom_synced": synced}
+
+
+# ---- Audio, TTS Announcements, Voice Doorbell & 2-Way Intercom ----
+class SpeakRequest(BaseModel):
+    text: str
+
+
+class VolumeRequest(BaseModel):
+    volume: int
+
+
+class ChimeRequest(BaseModel):
+    kind: str = "unlock"
+
+
+@app.post("/api/admin/audio/speak")
+def api_admin_audio_speak(body: SpeakRequest, door_hub_sid: str | None = Cookie(default=None)):
+    _require_admin(door_hub_sid)
+    txt = body.text.strip()
+    if not txt:
+        raise HTTPException(status_code=400, detail="Nội dung trống")
+    voice.speak_async(txt)
+    return {"ok": True}
+
+
+@app.post("/api/admin/audio/volume")
+def api_admin_audio_volume(body: VolumeRequest, door_hub_sid: str | None = Cookie(default=None)):
+    _require_admin(door_hub_sid)
+    ok = bridge.set_volume(body.volume)
+    return {"ok": ok, "volume": max(0, min(100, body.volume))}
+
+
+@app.post("/api/admin/audio/chime")
+def api_admin_audio_chime(body: ChimeRequest, door_hub_sid: str | None = Cookie(default=None)):
+    _require_admin(door_hub_sid)
+    ok = bridge.play_chime(body.kind)
+    return {"ok": ok}
+
+
+@app.get("/api/device/doorbell.pcm")
+def api_device_doorbell_pcm(x_device_token: str | None = Header(default=None)):
+    _require_device(x_device_token)
+    pcm, _ts = voice.get_last_doorbell_pcm()
+    if not pcm:
+        return Response(status_code=204)
+    return Response(content=pcm, media_type="application/octet-stream")
+
+
+@app.websocket("/ws/intercom")
+async def ws_intercom(ws: WebSocket):
+    # Authorize either Desk Panel (X-Device-Token header or ?token=) or Admin Browser (cookie)
+    tok = ws.headers.get("x-device-token") or ws.query_params.get("token")
+    sid = ws.cookies.get(COOKIE_NAME)
+    if not (store.verify_device_token(tok) or store.validate_session(sid)):
+        await ws.close(code=4401)
+        return
+
+    await ws.accept()
+    loop = asyncio.get_running_loop()
+    rx_q = voice.register_intercom_client(loop)
+
+    async def _send_loop():
+        while True:
+            pcm = await rx_q.get()
+            await ws.send_bytes(pcm)
+
+    sender = asyncio.create_task(_send_loop())
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if msg.get("bytes"):
+                voice.feed_intercom_to_atom(msg["bytes"])
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.debug("Intercom WS closed: %s", exc)
+    finally:
+        sender.cancel()
+        voice.unregister_intercom_client(rx_q)
 
 
 if __name__ == "__main__":

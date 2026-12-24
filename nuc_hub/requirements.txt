@@ -3,3 +3,4 @@ uvicorn[standard]>=0.30.0
 pyserial>=3.5
 python-multipart>=0.0.9
 esptool>=4.7.0
+edge-tts>=6.1.12

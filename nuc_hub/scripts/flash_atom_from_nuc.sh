@@ -12,7 +12,7 @@ cd "${HUB_DIR}"
 echo "=== [1/3] Dừng tạm container aclab-door-hub để nhả cổng USB ==="
 docker compose stop door-hub || true
 
-echo "=== [2/3] Nạp firmware AtomS3R-Cam v2.0 từ image (giữ nguyên NVS) ==="
+echo "=== [2/3] Nạp firmware AtomS3R-Cam v2.1 (Face + Echo Audio) từ image (giữ nguyên NVS) ==="
 if [ -n "${PORT}" ]; then
   docker compose run --rm --no-deps door-hub flash-atom "${PORT}"
 else

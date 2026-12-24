@@ -10,11 +10,14 @@
 
 namespace atoms3r {
 
-constexpr const char* kFirmwareVersion       = "2.0";
+constexpr const char* kFirmwareVersion       = "2.1";
 constexpr size_t      kMaxUartRxLine         = 1024;
 constexpr size_t      kPreviewMaxJpegBytes   = 16384;
 constexpr size_t      kPreviewHeaderBytes    = 15;  // 4 magic + 2 len + 2 w + 2 h + 1 flags + 4 box
 constexpr uint8_t     kPreviewMagic[4]       = {0xAA, 0x55, 0x4A, 0x50};  // "\xAA\x55JP"
+constexpr uint8_t     kAudioSpkMagic[4]      = {0xAA, 0x55, 0x41, 0x55};  // "\xAA\x55AU" (NUC -> Atom)
+constexpr uint8_t     kAudioMicMagic[4]      = {0xAA, 0x55, 0x4D, 0x49};  // "\xAA\x55MI" (Atom -> NUC)
+constexpr size_t      kAudioMaxFrameBytes    = 2048;
 constexpr int         kGroveUartBaudFast     = 921600;
 
 // Callback invoked when a valid {"cmd":"enroll","name":"..."} command arrives
@@ -31,6 +34,10 @@ using LockRequestHandler     = std::function<void()>;
 using SyncTimeRequestHandler = std::function<void(int64_t epoch_sec, bool has_tz, int tz_min)>;
 using PolicyRequestHandler   = std::function<void(const std::string& raw_json)>;
 using StatusRequestHandler   = std::function<void()>;
+using ChimeRequestHandler    = std::function<void(const std::string& kind)>;
+using VolumeRequestHandler   = std::function<void(int volume)>;
+using MicRequestHandler      = std::function<void(bool on, const std::string& mode)>;
+using AudioFlushHandler      = std::function<void()>;
 
 struct ParsedCommand {
   std::string cmd;
@@ -54,6 +61,12 @@ struct ParsedCommand {
   bool        has_epoch = false;
   int         tz_min = 0;
   bool        has_tz_min = false;
+  std::string kind;
+  bool        has_kind = false;
+  std::string mode;
+  bool        has_mode = false;
+  int         vol = 0;
+  bool        has_vol = false;
 };
 
 class GroveUartProto {
@@ -71,6 +84,11 @@ class GroveUartProto {
                        SyncTimeRequestHandler sync_time_cb,
                        PolicyRequestHandler policy_cb,
                        StatusRequestHandler status_cb);
+
+  void SetAudioHandlers(ChimeRequestHandler chime_cb,
+                        VolumeRequestHandler vol_cb,
+                        MicRequestHandler mic_cb,
+                        AudioFlushHandler flush_cb);
 
   // Feed raw UART/USB bytes; splits on '\n' (ignoring '\r') and dispatches lines.
   void FeedBytes(const uint8_t* data, size_t len);
@@ -108,8 +126,11 @@ class GroveUartProto {
   static std::string FormatDoorLocked();
   static std::string FormatTimeSynced(int64_t epoch, const char* iso);
   static std::string FormatPolicyApplied(bool ok, const char* err_reason = nullptr);
+  static std::string FormatVoiceTrigger(int rms);
+  static std::string FormatAudioState(bool available, bool mic_on, int vol);
 
   static uint16_t Fletcher16(const uint8_t* data, size_t len);
+  static bool BuildMicAudioFrame(const int16_t* pcm, size_t samples, std::vector<uint8_t>& out_frame);
   static bool BuildPreviewFrame(const uint8_t* jpg,
                                 size_t jpg_len,
                                 uint16_t width,
@@ -138,6 +159,10 @@ class GroveUartProto {
   SyncTimeRequestHandler sync_time_cb_;
   PolicyRequestHandler   policy_cb_;
   StatusRequestHandler   status_cb_;
+  ChimeRequestHandler    chime_cb_;
+  VolumeRequestHandler   vol_cb_;
+  MicRequestHandler      mic_cb_;
+  AudioFlushHandler      flush_cb_;
   std::string            fw_version_;
   std::string            rx_buf_;
   bool                   rx_overflow_ = false;

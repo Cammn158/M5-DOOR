@@ -141,6 +141,20 @@
         <img id="cam-preview" class="hide" alt="Camera preview">
         <div id="face-msg" class="msg"></div>
 
+        <h3>Âm thanh &amp; Đàm thoại trực tiếp tại cửa (Atomic Echo Base)</h3>
+        <div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
+          <button id="intercom-btn" type="button" class="btn-ok">Bật Đàm thoại 2 chiều</button>
+          <button id="quick-say-1" type="button" class="btn-sec">Nói: "Đợi chút mình ra mở"</button>
+          <button id="quick-say-2" type="button" class="btn-sec">Nói: "Vui lòng để đồ trước cửa"</button>
+        </div>
+        <div class="row" style="margin-bottom:8px;gap:8px">
+          <input id="say-text" type="text" maxlength="160" placeholder="Nhập câu muốn phát ra loa ngoài cửa..." style="flex:1">
+          <button id="say-btn" type="button">Phát ra cửa</button>
+          <input id="atom-vol" type="number" min="0" max="100" value="85" style="width:74px" title="Âm lượng loa Atom">
+          <button id="vol-btn" type="button" class="btn-sec">Âm lượng</button>
+        </div>
+        <div id="audio-msg" class="msg"></div>
+
         <h3>Danh sách khuôn mặt đã lưu trong AtomS3R-Cam</h3>
         <div class="tbl-wrap">
           <table>

@@ -25,6 +25,9 @@ logger = logging.getLogger("atom_bridge")
 PREVIEW_MAGIC = b"\xAA\x55JP"
 PREVIEW_HEADER_BYTES = 15
 PREVIEW_MAX_JPEG = 16384
+AUDIO_SPK_MAGIC = b"\xAA\x55AU"  # NUC -> Atom speaker PCM16 16kHz
+AUDIO_MIC_MAGIC = b"\xAA\x55MI"  # Atom -> NUC mic PCM16 16kHz
+AUDIO_MAX_FRAME_BYTES = 2048
 ESPRESSIF_VID = 0x303A
 
 
@@ -46,11 +49,13 @@ class AtomSerialBridge:
         on_event: Callable[[dict[str, Any]], None] | None = None,
         policy_provider: Callable[[], dict[str, Any]] | None = None,
         tz_provider: Callable[[], int] | None = None,
+        on_mic_pcm: Callable[[bytes], None] | None = None,
     ) -> None:
         self._port_setting = port_setting or "auto"
         self._on_event = on_event
         self._policy_provider = policy_provider
         self._tz_provider = tz_provider
+        self._on_mic_pcm = on_mic_pcm
 
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
@@ -205,6 +210,50 @@ class AtomSerialBridge:
     def set_rotation(self, deg: int) -> bool:
         return self.send_cmd({"cmd": "rotate", "deg": int(deg)})
 
+    def play_chime(self, kind: str = "unlock") -> bool:
+        return self.send_cmd({"cmd": "chime", "kind": str(kind)})
+
+    def set_volume(self, vol: int) -> bool:
+        return self.send_cmd({"cmd": "vol", "v": max(0, min(100, int(vol)))})
+
+    def set_mic(self, on: bool, mode: str = "intercom") -> bool:
+        return self.send_cmd({"cmd": "mic", "on": bool(on), "mode": str(mode)})
+
+    def flush_audio(self) -> bool:
+        return self.send_cmd({"cmd": "audio_flush"})
+
+    def set_on_mic_pcm(self, cb: Callable[[bytes], None] | None) -> None:
+        self._on_mic_pcm = cb
+
+    def send_speaker_pcm(self, pcm16: bytes, pace: bool = True) -> bool:
+        """Stream 16kHz mono PCM16 audio to AtomS3R-Cam Echo Base using \\xAA\\x55AU framing."""
+        if not pcm16 or len(pcm16) < 2:
+            return False
+        if len(pcm16) % 2 != 0:
+            pcm16 = pcm16[:-1]
+        chunk_bytes = 1280  # 40ms @ 16kHz mono
+        offset = 0
+        total = len(pcm16)
+        while offset < total:
+            part = pcm16[offset : offset + chunk_bytes]
+            offset += len(part)
+            hdr = struct.pack("<H", len(part))
+            ck = fletcher16(hdr + part)
+            frame = AUDIO_SPK_MAGIC + hdr + part + struct.pack("<H", ck)
+            with self._tx_lock:
+                if self._ser is None:
+                    return False
+                try:
+                    self._ser.write(frame)
+                    self._ser.flush()
+                except Exception as exc:
+                    logger.warning("USB audio write failed: %s", exc)
+                    self._close_serial()
+                    return False
+            if pace:
+                time.sleep(0.034)
+        return True
+
     # ---- Serial detection & I/O loop ----
     def _detect_port(self) -> str | None:
         if self._port_setting and self._port_setting.lower() != "auto":
@@ -299,7 +348,8 @@ class AtomSerialBridge:
                 if ser is None:
                     self._stop_evt.wait(1.0)
                     continue
-                chunk = ser.read(4096)
+                in_wait = getattr(ser, "in_waiting", 0) or 1
+                chunk = ser.read(min(4096, max(1, in_wait)))
                 now = time.monotonic()
                 if chunk:
                     self.feed_bytes(chunk)
@@ -345,51 +395,77 @@ class AtomSerialBridge:
                 self._close_serial()
                 self._stop_evt.wait(2.0)
 
-    # ---- Stream parser (binary JPEG preview frames + JSON-lines) ----
+    # ---- Stream parser (binary JPEG preview frames + binary MIC audio frames + JSON-lines) ----
     def feed_bytes(self, data: bytes) -> None:
         self._rx_buf.extend(data)
         while self._rx_buf:
-            magic_idx = self._rx_buf.find(PREVIEW_MAGIC)
+            jp_idx = self._rx_buf.find(PREVIEW_MAGIC)
+            mi_idx = self._rx_buf.find(AUDIO_MIC_MAGIC)
             nl_idx = self._rx_buf.find(b"\n")
 
-            if magic_idx != -1 and (nl_idx == -1 or magic_idx < nl_idx):
-                # Discard any stray partial bytes before magic
-                if magic_idx > 0:
-                    prefix = bytes(self._rx_buf[:magic_idx])
-                    del self._rx_buf[:magic_idx]
-                    self._try_parse_json_line(prefix)
+            candidates = [(i, k) for (i, k) in ((jp_idx, "jp"), (mi_idx, "mi"), (nl_idx, "nl")) if i != -1]
+            if not candidates:
+                if len(self._rx_buf) > 32768:
+                    self._rx_buf.clear()
+                return
+            pos, kind = min(candidates, key=lambda x: x[0])
 
+            if kind == "mi":
+                if pos > 0:
+                    prefix = bytes(self._rx_buf[:pos])
+                    del self._rx_buf[:pos]
+                    self._try_parse_json_line(prefix)
+                if len(self._rx_buf) < 6:
+                    return
+                pcm_len = struct.unpack_from("<H", self._rx_buf, 4)[0]
+                if pcm_len == 0 or pcm_len > AUDIO_MAX_FRAME_BYTES:
+                    del self._rx_buf[:4]
+                    continue
+                total_len = 6 + pcm_len + 2
+                if len(self._rx_buf) < total_len:
+                    return
+                frame = bytes(self._rx_buf[:total_len])
+                del self._rx_buf[:total_len]
+                expected_ck = struct.unpack_from("<H", frame, 6 + pcm_len)[0]
+                if fletcher16(frame[4 : 6 + pcm_len]) == expected_ck:
+                    pcm = frame[6 : 6 + pcm_len]
+                    with self._state_lock:
+                        self._online = True
+                        self._last_rx_ts = time.monotonic()
+                    if self._on_mic_pcm:
+                        try:
+                            self._on_mic_pcm(pcm)
+                        except Exception:
+                            logger.exception("on_mic_pcm callback error")
+                continue
+
+            if kind == "jp":
+                if pos > 0:
+                    prefix = bytes(self._rx_buf[:pos])
+                    del self._rx_buf[:pos]
+                    self._try_parse_json_line(prefix)
                 if len(self._rx_buf) < PREVIEW_HEADER_BYTES:
-                    return  # Wait for complete header
+                    return
                 jpg_len = struct.unpack_from("<H", self._rx_buf, 4)[0]
                 if jpg_len == 0 or jpg_len > PREVIEW_MAX_JPEG:
                     del self._rx_buf[:4]
                     continue
                 total_len = PREVIEW_HEADER_BYTES + jpg_len + 2
                 if len(self._rx_buf) < total_len:
-                    return  # Wait for complete frame
-
+                    return
                 frame = bytes(self._rx_buf[:total_len])
                 del self._rx_buf[:total_len]
                 expected_ck = struct.unpack_from("<H", frame, PREVIEW_HEADER_BYTES + jpg_len)[0]
-                actual_ck = fletcher16(frame[4 : PREVIEW_HEADER_BYTES + jpg_len])
-                if actual_ck == expected_ck:
+                if fletcher16(frame[4 : PREVIEW_HEADER_BYTES + jpg_len]) == expected_ck:
                     jpg = frame[PREVIEW_HEADER_BYTES : PREVIEW_HEADER_BYTES + jpg_len]
                     with self._state_lock:
                         self._preview_jpg = jpg
                         self._preview_ts = time.monotonic()
                 continue
 
-            if nl_idx != -1:
-                raw_line = bytes(self._rx_buf[:nl_idx])
-                del self._rx_buf[: nl_idx + 1]
-                self._try_parse_json_line(raw_line)
-                continue
-
-            # Prevent unbounded buffer growth on noise
-            if len(self._rx_buf) > 32768:
-                self._rx_buf.clear()
-            return
+            raw_line = bytes(self._rx_buf[:pos])
+            del self._rx_buf[: pos + 1]
+            self._try_parse_json_line(raw_line)
 
     def _try_parse_json_line(self, raw_line: bytes) -> None:
         text = raw_line.decode("utf-8", errors="ignore").strip()

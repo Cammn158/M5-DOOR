@@ -17,6 +17,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "nuc_hub_client.h"
 #include "relay_controller.h"
 
 #if __has_include("contracts/board_hal.h")
@@ -396,6 +397,10 @@ void uart_rx_task(void* /*arg*/) {
     int64_t last_probe_ms = now_ms();
 
     while (s_task_running) {
+        if (nuc_hub_is_enabled()) {
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
         if (!s_cam_seen_boot && (now_ms() - last_probe_ms) >= 900) {
             last_probe_ms = now_ms();
             const int next_baud = s_baud_fast ? 115200 : CAM_BAUD_FAST;

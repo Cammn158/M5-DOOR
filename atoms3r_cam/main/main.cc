@@ -1,6 +1,7 @@
 #include "cam_pins.h"
 #include "door_policy.h"
 #include "door_relay.h"
+#include "echo_audio.h"
 #include "face_store.h"
 #include "grove_uart_proto.h"
 
@@ -491,6 +492,7 @@ struct AppContext {
   FaceStore          store;
   DoorPolicyManager  policy;
   DoorRelay          relay;
+  EchoAudio          audio;
   std::mutex         policy_mutex;
   EnrollState        enroll;
   PreviewState       preview;
@@ -527,10 +529,11 @@ std::string FormatStatusEvent(AppContext& ctx) {
     allowed = ctx.policy.EvaluateSchedule(epoch, synced, &today, &iso, &reason);
   }
 
-  char buf[512];
+  char buf[576];
   std::snprintf(
       buf, sizeof(buf),
       "{\"evt\":\"status\",\"fw\":\"%s\",\"faces\":%u,\"cam_ok\":%s,"
+      "\"audio_ok\":%s,\"mic_on\":%s,\"vol\":%d,"
       "\"relay_gpio\":%d,\"relay_active\":%u,\"pulse_ms\":%lu,\"relay_on\":%s,"
       "\"auto_unlock\":%s,\"lockdown\":%s,\"cooldown_ms\":%lu,\"min_conf\":%.2f,"
       "\"tz_min\":%d,\"time_synced\":%s,\"allowed_now\":%s,\"reason\":\"%s\","
@@ -538,6 +541,9 @@ std::string FormatStatusEvent(AppContext& ctx) {
       kFirmwareVersion,
       static_cast<unsigned>(ctx.store.Count()),
       ctx.cam_ok ? "true" : "false",
+      ctx.audio.IsAvailable() ? "true" : "false",
+      ctx.audio.IsMicStreaming() ? "true" : "false",
+      ctx.audio.GetVolume(),
       ctx.relay.GpioNum(),
       static_cast<unsigned>(ctx.relay.ActiveLevel()),
       static_cast<unsigned long>(pol.relay_pulse_ms),
@@ -557,12 +563,89 @@ std::string FormatStatusEvent(AppContext& ctx) {
 
 void UsbRxTask(void* arg) {
   auto* ctx = static_cast<AppContext*>(arg);
-  uint8_t rx_chunk[128];
-  while (true) {
-    const int n = ctx->link.ReadBytes(rx_chunk, sizeof(rx_chunk), pdMS_TO_TICKS(50));
-    if (n > 0 && ctx->proto) {
-      ctx->proto->FeedBytes(rx_chunk, static_cast<size_t>(n));
+  uint8_t rx_chunk[512];
+  // Demultiplex binary speaker frames (\xAA\x55AU + u16 len + PCM16 + u16 fletcher16)
+  // and normal JSON-lines commands cleanly without colliding.
+  enum class RxState { Text, Magic1, Magic2, Magic3, LenLo, LenHi, Payload, CkLo, CkHi };
+  RxState st = RxState::Text;
+  uint16_t payload_len = 0;
+  uint16_t payload_pos = 0;
+  uint8_t ck_lo = 0;
+  static uint8_t aud_buf[kAudioMaxFrameBytes + 4];
+  uint8_t text_batch[256];
+  size_t text_len = 0;
+
+  auto flush_text = [&]() {
+    if (text_len > 0 && ctx->proto) {
+      ctx->proto->FeedBytes(text_batch, text_len);
+      text_len = 0;
     }
+  };
+  auto push_text = [&](uint8_t b) {
+    text_batch[text_len++] = b;
+    if (text_len >= sizeof(text_batch) || b == '\n') flush_text();
+  };
+
+  while (true) {
+    const int n = ctx->link.ReadBytes(rx_chunk, sizeof(rx_chunk), pdMS_TO_TICKS(20));
+    if (n <= 0) {
+      flush_text();
+      continue;
+    }
+    for (int i = 0; i < n; ++i) {
+      const uint8_t b = rx_chunk[i];
+      switch (st) {
+        case RxState::Text:
+          if (b == kAudioSpkMagic[0]) { flush_text(); st = RxState::Magic1; }
+          else push_text(b);
+          break;
+        case RxState::Magic1:
+          if (b == kAudioSpkMagic[1]) st = RxState::Magic2;
+          else { push_text(kAudioSpkMagic[0]); push_text(b); st = RxState::Text; }
+          break;
+        case RxState::Magic2:
+          if (b == kAudioSpkMagic[2]) st = RxState::Magic3;
+          else { push_text(b); st = RxState::Text; }
+          break;
+        case RxState::Magic3:
+          if (b == kAudioSpkMagic[3]) st = RxState::LenLo;
+          else { push_text(b); st = RxState::Text; }
+          break;
+        case RxState::LenLo:
+          aud_buf[0] = b;
+          payload_len = b;
+          st = RxState::LenHi;
+          break;
+        case RxState::LenHi:
+          aud_buf[1] = b;
+          payload_len = static_cast<uint16_t>(payload_len | (static_cast<uint16_t>(b) << 8));
+          if (payload_len == 0 || payload_len > kAudioMaxFrameBytes || (payload_len & 1u) != 0) {
+            st = RxState::Text;
+          } else {
+            payload_pos = 0;
+            st = RxState::Payload;
+          }
+          break;
+        case RxState::Payload:
+          aud_buf[2 + payload_pos++] = b;
+          if (payload_pos >= payload_len) st = RxState::CkLo;
+          break;
+        case RxState::CkLo:
+          ck_lo = b;
+          st = RxState::CkHi;
+          break;
+        case RxState::CkHi: {
+          const uint16_t rx_ck = static_cast<uint16_t>(ck_lo | (static_cast<uint16_t>(b) << 8));
+          const uint16_t calc = GroveUartProto::Fletcher16(aud_buf, 2 + payload_len);
+          if (rx_ck == calc) {
+            ctx->audio.FeedSpeakerPcm(reinterpret_cast<const int16_t*>(aud_buf + 2), payload_len / 2);
+          }
+          st = RxState::Text;
+          break;
+        }
+      }
+    }
+    flush_text();
   }
 }
 
@@ -591,6 +674,18 @@ extern "C" void app_main(void) {
 
   // 3. Initialize USB-C Serial/JTAG CDC transport to NUC
   ctx.link.Init();
+
+  // 3b. Auto-detect & initialize Atomic Echo Base (ES8311 + PI4IOE5V6408 on GPIO 38/39 + I2S 5/6/7/8)
+  ctx.audio.Init(
+      [&](const int16_t* pcm, size_t samples) {
+        static std::vector<uint8_t> mic_frame;
+        if (GroveUartProto::BuildMicAudioFrame(pcm, samples, mic_frame)) {
+          ctx.link.SendBytes(mic_frame.data(), mic_frame.size());
+        }
+      },
+      [&](int rms) {
+        ctx.link.SendLine(GroveUartProto::FormatVoiceTrigger(rms));
+      });
 
   // 4. Load enrolled faces & camera rotation
   ctx.store.Init();
@@ -640,6 +735,7 @@ extern "C" void app_main(void) {
                          : ctx.policy.Get().relay_pulse_ms;
         }
         if (ctx.relay.Pulse(pulse_ms) == ESP_OK) {
+          ctx.audio.PlayChime(AtomChime::UnlockOk);
           ctx.link.SendLine(GroveUartProto::FormatDoorUnlock(
               src.c_str(), actor.c_str(), 0, 0.0f, pulse_ms));
         } else {
@@ -690,6 +786,21 @@ extern "C" void app_main(void) {
       },
       // status command from NUC
       [&]() { ctx.link.SendLine(FormatStatusEvent(ctx)); });
+
+  proto.SetAudioHandlers(
+      [&](const std::string& kind) { ctx.audio.PlayChimeByName(kind); },
+      [&](int vol) {
+        ctx.audio.SetVolume(vol);
+        ctx.link.SendLine(GroveUartProto::FormatAudioState(
+            ctx.audio.IsAvailable(), ctx.audio.IsMicStreaming(), ctx.audio.GetVolume()));
+      },
+      [&](bool on, const std::string& mode) {
+        ctx.audio.SetMicStreaming(on, mode);
+        if (on) ctx.audio.PlayChime(AtomChime::ListenBeep);
+        ctx.link.SendLine(GroveUartProto::FormatAudioState(
+            ctx.audio.IsAvailable(), ctx.audio.IsMicStreaming(), ctx.audio.GetVolume()));
+      },
+      [&]() { ctx.audio.FlushSpeaker(); });
 
   ctx.proto = &proto;
 
@@ -755,6 +866,12 @@ extern "C" void app_main(void) {
   while (true) {
     if (!ctx.cam_ok) {
       vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+
+    // Pause heavy esp-dl inference while active Intercom / AI Mic streaming is running
+    if (ctx.audio.IsMicStreaming()) {
+      vTaskDelay(pdMS_TO_TICKS(40));
       continue;
     }
 
@@ -902,6 +1019,7 @@ extern "C" void app_main(void) {
             if (ctx.last_face_unlock_us == 0 || (now_us - ctx.last_face_unlock_us) >= cooldown_us) {
               ctx.last_face_unlock_us = now_us;
               if (ctx.relay.Pulse(pol.relay_pulse_ms) == ESP_OK) {
+                ctx.audio.PlayChime(AtomChime::UnlockOk);
                 ctx.link.SendLine(GroveUartProto::FormatDoorUnlock(
                     "face", match.name, match.id, match.conf, pol.relay_pulse_ms));
               }
@@ -909,6 +1027,7 @@ extern "C" void app_main(void) {
           } else {
             if (ctx.last_face_denied_us == 0 || (now_us - ctx.last_face_denied_us) >= cooldown_us) {
               ctx.last_face_denied_us = now_us;
+              ctx.audio.PlayChime(AtomChime::AccessDenied);
               ctx.link.SendLine(GroveUartProto::FormatDoorDenied(
                   "face", match.name, match.id, match.conf, reason));
             }

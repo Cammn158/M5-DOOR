@@ -34,7 +34,7 @@ PY
     exit 1
   fi
 
-  echo "=== Nạp firmware AtomS3R-Cam v2.0 qua ${PORT} (giữ nguyên dữ liệu khuôn mặt NVS) ==="
+  echo "=== Nạp firmware AtomS3R-Cam v2.1 (Face + Atomic Echo Base Audio) qua ${PORT} (giữ nguyên NVS) ==="
   exec python -m esptool \
     --chip esp32s3 \
     --port "${PORT}" \

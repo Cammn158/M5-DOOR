@@ -10,15 +10,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install minimal runtime deps for healthcheck & USB serial access
+# Install minimal runtime deps for healthcheck, USB serial access, and Edge-TTS PCM conversion
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py atom_bridge.py config.py entrypoint.sh ./
+COPY app.py atom_bridge.py config.py voice_engine.py entrypoint.sh ./
 COPY static/ ./static/
 COPY firmware/ ./firmware/
 

@@ -261,6 +261,16 @@ void GroveUartProto::SetDoorHandlers(UnlockRequestHandler unlock_cb,
   status_cb_    = std::move(status_cb);
 }
 
+void GroveUartProto::SetAudioHandlers(ChimeRequestHandler chime_cb,
+                                      VolumeRequestHandler vol_cb,
+                                      MicRequestHandler mic_cb,
+                                      AudioFlushHandler flush_cb) {
+  chime_cb_ = std::move(chime_cb);
+  vol_cb_   = std::move(vol_cb);
+  mic_cb_   = std::move(mic_cb);
+  flush_cb_ = std::move(flush_cb);
+}
+
 void GroveUartProto::Emit(const std::string& line) const {
   if (tx_cb_) {
     tx_cb_(line);
@@ -399,6 +409,24 @@ bool GroveUartProto::ParseCommandJson(const std::string& line,
         return false;
       }
       out_cmd.has_tz_min = true;
+    } else if (key == "kind") {
+      if (!ParseJsonString(line, pos, out_cmd.kind)) {
+        out_err = "invalid_kind";
+        return false;
+      }
+      out_cmd.has_kind = true;
+    } else if (key == "mode") {
+      if (!ParseJsonString(line, pos, out_cmd.mode)) {
+        out_err = "invalid_mode";
+        return false;
+      }
+      out_cmd.has_mode = true;
+    } else if (key == "v") {
+      if (!ParseStrictInt(line, pos, out_cmd.vol)) {
+        out_err = "invalid_v";
+        return false;
+      }
+      out_cmd.has_vol = true;
     } else if (key == "on") {
       if (line.compare(pos, 4, "true") == 0) {
         out_cmd.on = true;
@@ -617,6 +645,26 @@ void GroveUartProto::ProcessLine(const std::string& line) {
     return;
   }
 
+  if (cmd.cmd == "chime") {
+    if (chime_cb_) chime_cb_(cmd.has_kind ? cmd.kind : "unlock");
+    return;
+  }
+
+  if (cmd.cmd == "vol") {
+    if (vol_cb_ && cmd.has_vol) vol_cb_(cmd.vol);
+    return;
+  }
+
+  if (cmd.cmd == "mic") {
+    if (mic_cb_ && cmd.has_on) mic_cb_(cmd.on, cmd.has_mode ? cmd.mode : "intercom");
+    return;
+  }
+
+  if (cmd.cmd == "audio_flush") {
+    if (flush_cb_) flush_cb_();
+    return;
+  }
+
   Emit(FormatErr("unknown_cmd"));
 }
 
@@ -759,6 +807,16 @@ std::string GroveUartProto::FormatPolicyApplied(bool ok, const char* err_reason)
   return out;
 }
 
+std::string GroveUartProto::FormatVoiceTrigger(int rms) {
+  return "{\"evt\":\"voice_trigger\",\"rms\":" + std::to_string(rms) + "}\n";
+}
+
+std::string GroveUartProto::FormatAudioState(bool available, bool mic_on, int vol) {
+  return std::string("{\"evt\":\"audio\",\"ok\":") + (available ? "true" : "false") +
+         ",\"mic\":" + (mic_on ? "true" : "false") +
+         ",\"vol\":" + std::to_string(vol) + "}\n";
+}
+
 uint16_t GroveUartProto::Fletcher16(const uint8_t* data, size_t len) {
   uint16_t sum1 = 0;
   uint16_t sum2 = 0;
@@ -767,6 +825,25 @@ uint16_t GroveUartProto::Fletcher16(const uint8_t* data, size_t len) {
     sum2 = static_cast<uint16_t>((sum2 + sum1) % 255u);
   }
   return static_cast<uint16_t>((sum2 << 8) | sum1);
+}
+
+bool GroveUartProto::BuildMicAudioFrame(const int16_t* pcm, size_t samples, std::vector<uint8_t>& out_frame) {
+  out_frame.clear();
+  const size_t payload_len = samples * sizeof(int16_t);
+  if (!pcm || payload_len == 0 || payload_len > kAudioMaxFrameBytes) return false;
+  out_frame.resize(6 + payload_len + 2);
+  out_frame[0] = kAudioMicMagic[0];
+  out_frame[1] = kAudioMicMagic[1];
+  out_frame[2] = kAudioMicMagic[2];
+  out_frame[3] = kAudioMicMagic[3];
+  out_frame[4] = static_cast<uint8_t>(payload_len & 0xFFu);
+  out_frame[5] = static_cast<uint8_t>((payload_len >> 8) & 0xFFu);
+  const auto* raw = reinterpret_cast<const uint8_t*>(pcm);
+  std::copy(raw, raw + payload_len, out_frame.data() + 6);
+  const uint16_t cksum = Fletcher16(out_frame.data() + 4, 2 + payload_len);
+  out_frame[6 + payload_len]     = static_cast<uint8_t>(cksum & 0xFFu);
+  out_frame[6 + payload_len + 1] = static_cast<uint8_t>((cksum >> 8) & 0xFFu);
+  return true;
 }
 
 bool GroveUartProto::BuildPreviewFrame(const uint8_t* jpg,

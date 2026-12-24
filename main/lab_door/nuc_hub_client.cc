@@ -36,7 +36,9 @@ constexpr uint32_t HUB_CFG_MAGIC = 0x4E554348U;  // "NUCH"
 constexpr uint32_t HUB_CFG_VERSION = 1;
 constexpr const char* DEFAULT_HUB_TOKEN = "aclab-m5-sync-2026";
 constexpr size_t MAX_HTTP_RESP_BYTES = 4096;
-constexpr uint32_t SYNC_INTERVAL_MS = 3000;
+constexpr uint32_t SYNC_INTERVAL_MS = 4000;
+constexpr int HTTPS_MIN_TIMEOUT_MS = 8000;
+constexpr int HTTP_MIN_TIMEOUT_MS = 3000;
 
 struct PersistedHubConfig {
     uint32_t magic;
@@ -56,6 +58,7 @@ SemaphoreHandle_t s_mtx = nullptr;
 QueueHandle_t s_unlock_q = nullptr;
 TaskHandle_t s_sync_task = nullptr;
 volatile bool s_running = false;
+volatile bool s_force_sync_now = false;
 
 HubConfig s_cfg{};
 bool s_cfg_loaded = false;
@@ -63,6 +66,7 @@ bool s_hub_online = false;
 bool s_atom_online = false;
 uint16_t s_enrolled_faces = 0;
 int64_t s_last_event_seq = -1;
+int64_t s_last_err_log_ms = 0;
 
 void ensure_sync_objects(void) {
     if (!s_mtx) {
@@ -82,11 +86,30 @@ void copy_trunc(char* dst, size_t dst_size, const char* src) {
     std::snprintf(dst, dst_size, "%s", src);
 }
 
-void trim_trailing_slash(char* url) {
+void sanitize_hub_url(char* url) {
     if (!url) return;
+    // Trim leading whitespace
+    size_t start = 0;
+    while (url[start] == ' ' || url[start] == '\t' || url[start] == '\r' || url[start] == '\n') {
+        ++start;
+    }
+    if (start > 0) {
+        std::memmove(url, url + start, std::strlen(url + start) + 1);
+    }
+    // Trim trailing whitespace and slashes
     size_t len = std::strlen(url);
-    while (len > 0 && url[len - 1] == '/') {
+    while (len > 0 && (url[len - 1] == ' ' || url[len - 1] == '\t' ||
+                       url[len - 1] == '\r' || url[len - 1] == '\n' ||
+                       url[len - 1] == '/')) {
         url[--len] = '\0';
+    }
+    // Strip accidental "/admin" suffix if user pasted the admin portal URL
+    if (len > 6 && std::strcmp(url + len - 6, "/admin") == 0) {
+        len -= 6;
+        url[len] = '\0';
+        while (len > 0 && url[len - 1] == '/') {
+            url[--len] = '\0';
+        }
     }
 }
 
@@ -112,7 +135,7 @@ esp_err_t load_hub_cfg_locked(HubConfig& out) {
         out = blob.cfg;
         out.url[sizeof(out.url) - 1] = '\0';
         out.token[sizeof(out.token) - 1] = '\0';
-        trim_trailing_slash(out.url);
+        sanitize_hub_url(out.url);
     }
     return ESP_OK;
 }
@@ -169,15 +192,21 @@ esp_err_t perform_hub_http(esp_http_client_method_t method,
     char full_url[224] = {};
     std::snprintf(full_url, sizeof(full_url), "%s%s", cfg.url, path);
 
+    const bool is_https = (std::strncmp(full_url, "https://", 8) == 0);
+    const int min_timeout = is_https ? HTTPS_MIN_TIMEOUT_MS : HTTP_MIN_TIMEOUT_MS;
+    const int eff_timeout = (timeout_ms < min_timeout) ? min_timeout : timeout_ms;
+
     HttpResponseBuf resp_buf{};
     esp_http_client_config_t hcfg{};
     hcfg.url = full_url;
     hcfg.method = method;
-    hcfg.timeout_ms = timeout_ms;
+    hcfg.timeout_ms = eff_timeout;
+    hcfg.buffer_size = 2048;
+    hcfg.buffer_size_tx = 1024;
     hcfg.event_handler = http_event_cb;
     hcfg.user_data = &resp_buf;
 #if __has_include("esp_crt_bundle.h")
-    if (std::strncmp(full_url, "https://", 8) == 0) {
+    if (is_https) {
         hcfg.crt_bundle_attach = esp_crt_bundle_attach;
     }
 #endif
@@ -218,9 +247,11 @@ void nuc_sync_task_fn(void* /*arg*/) {
             continue;
         }
         const int64_t now_ms = esp_timer_get_time() / 1000LL;
-        if (last_poll_ms == 0 || (now_ms - last_poll_ms) >= static_cast<int64_t>(SYNC_INTERVAL_MS)) {
-            last_poll_ms = now_ms;
+        if (s_force_sync_now || last_poll_ms == 0 ||
+            (now_ms - last_poll_ms) >= static_cast<int64_t>(SYNC_INTERVAL_MS)) {
+            s_force_sync_now = false;
             nuc_hub_sync_once();
+            last_poll_ms = esp_timer_get_time() / 1000LL;
         }
     }
     s_sync_task = nullptr;
@@ -233,7 +264,7 @@ void start_sync_task_if_needed(void) {
     }
     s_running = true;
     BaseType_t ok = xTaskCreate(
-        nuc_sync_task_fn, "nuc_sync", 5120, nullptr, 3, &s_sync_task);
+        nuc_sync_task_fn, "nuc_sync", 8192, nullptr, 3, &s_sync_task);
     if (ok != pdPASS) {
         s_running = false;
         ESP_LOGW(TAG, "Failed to start nuc_sync task");
@@ -337,7 +368,7 @@ esp_err_t nuc_hub_set_config(const HubConfig* in) {
     HubConfig next = s_cfg;
     next.enabled = in->enabled;
     copy_trunc(next.url, sizeof(next.url), in->url);
-    trim_trailing_slash(next.url);
+    sanitize_hub_url(next.url);
     if (in->token[0] != '\0' && std::strcmp(in->token, "***") != 0) {
         copy_trunc(next.token, sizeof(next.token), in->token);
     }
@@ -352,10 +383,12 @@ esp_err_t nuc_hub_set_config(const HubConfig* in) {
         s_hub_online = false;
         s_atom_online = false;
         s_last_event_seq = -1;
+        s_last_err_log_ms = 0;
         should_start = s_cfg.enabled && (s_cfg.url[0] != '\0');
     }
     xSemaphoreGive(s_mtx);
     if (should_start) {
+        s_force_sync_now = true;
         start_sync_task_if_needed();
     }
     return err;
@@ -441,13 +474,24 @@ esp_err_t nuc_hub_push_relay(const RelayConfig* cfg) {
 esp_err_t nuc_hub_sync_once(void) {
     int status = 0;
     std::string resp;
-    esp_err_t err = perform_hub_http(HTTP_METHOD_GET, "/api/device/status", nullptr, 2000, &status, &resp);
+    esp_err_t err = perform_hub_http(HTTP_METHOD_GET, "/api/device/status", nullptr, 3000, &status, &resp);
     if (err != ESP_OK || status != 200 || resp.empty()) {
+        bool was_online = false;
+        char url_copy[160] = {};
         if (s_mtx) {
             xSemaphoreTake(s_mtx, portMAX_DELAY);
+            was_online = s_hub_online;
+            copy_trunc(url_copy, sizeof(url_copy), s_cfg.url);
             s_hub_online = false;
             s_atom_online = false;
             xSemaphoreGive(s_mtx);
+        }
+        const int64_t now_ms = esp_timer_get_time() / 1000LL;
+        if (was_online || s_last_err_log_ms == 0 || (now_ms - s_last_err_log_ms) >= 15000) {
+            s_last_err_log_ms = now_ms;
+            ESP_LOGW(TAG, "NUC sync failed (%s/api/device/status): err=%s(0x%x) http=%d len=%u",
+                     url_copy, esp_err_to_name(err), static_cast<unsigned>(err),
+                     status, static_cast<unsigned>(resp.size()));
         }
         return ESP_FAIL;
     }
@@ -493,11 +537,16 @@ esp_err_t nuc_hub_sync_once(void) {
     std::string evt_actor;
     std::string evt_detail;
 
+    bool became_online = false;
+    char url_copy[160] = {};
     if (s_mtx) {
         xSemaphoreTake(s_mtx, portMAX_DELAY);
+        became_online = !s_hub_online;
+        copy_trunc(url_copy, sizeof(url_copy), s_cfg.url);
         s_hub_online = true;
         s_atom_online = atom_on;
         s_enrolled_faces = faces;
+        s_last_err_log_ms = 0;
         if (s_last_event_seq < 0) {
             // First poll after boot: record baseline seq without replaying stale history
             s_last_event_seq = seq;
@@ -515,6 +564,11 @@ esp_err_t nuc_hub_sync_once(void) {
     }
 
     cJSON_Delete(root);
+
+    if (became_online) {
+        ESP_LOGI(TAG, "NUC Hub connected (%s): atom=%s faces=%u",
+                 url_copy, atom_on ? "online" : "offline", static_cast<unsigned>(faces));
+    }
 
     if (emit_new_evt) {
         if (evt_kind == "face_unlock") {
