@@ -75,7 +75,7 @@ esp_err_t perform_ota_request(const char* url,
     esp_http_client_config_t cfg = {};
     cfg.url = url;
     cfg.method = HTTP_METHOD_POST;
-    cfg.timeout_ms = 8000;
+    cfg.timeout_ms = 15000;
     cfg.event_handler = http_event_cb;
     cfg.user_data = &rx;
     if (strncmp(url, "https://", 8) == 0) {
@@ -182,6 +182,7 @@ extern "C" esp_err_t ota_fetch_metadata(const char* ota_url,
     cJSON_AddItemToObject(req, "application", app);
     cJSON* board = cJSON_CreateObject();
     cJSON_AddStringToObject(board, "type", "waveshare-s3-touch-lcd-4b");
+    cJSON_AddStringToObject(board, "name", "waveshare-s3-touch-lcd-4b");
     cJSON_AddStringToObject(board, "mac", device_id);
     cJSON_AddItemToObject(req, "board", board);
     char* body = cJSON_PrintUnformatted(req);

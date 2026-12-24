@@ -403,10 +403,13 @@ esp_err_t ws4b_audio_init(i2c_master_bus_handle_t i2c_bus) {
     esp_codec_dev_sample_info_t in_fs = {};
     in_fs.bits_per_sample = 16;
     in_fs.channel = 4;
-    in_fs.channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
+    in_fs.channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) |
+                         ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1) |
+                         ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2) |
+                         ESP_CODEC_DEV_MAKE_CHANNEL_MASK(3);
     in_fs.sample_rate = AUDIO_SAMPLE_RATE_HZ;
     ESP_ERROR_CHECK(esp_codec_dev_open(s_input_dev, &in_fs));
-    // Boost MIC1 (channel 0) to 30dB; keep reference channel moderate for clean AEC
+    // Boost MIC1 (channel 0) to 30dB; MIC3 (channel 2) is ES8311 DAC loopback AEC ref
     esp_codec_dev_set_in_channel_gain(s_input_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), 30.0f);
     esp_codec_dev_set_in_channel_gain(s_input_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), 18.0f);
 
@@ -441,8 +444,32 @@ esp_err_t ws4b_audio_read_ref_pcm(int16_t* dst, size_t frames, size_t* out_frame
     if (xSemaphoreTake(s_rx_mtx, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    int bytes = static_cast<int>(frames * 2 * sizeof(int16_t));
-    int rc = esp_codec_dev_read(s_input_dev, dst, bytes);
+    // ES7210 TDM outputs 4 channels per 16kHz frame: [MIC1, MIC2, MIC3(AEC Ref), MIC4].
+    // Reading all 4 slots preserves exact 16kHz blocking cadence (32ms per 512 frames).
+    static int16_t* s_tdm_buf = nullptr;
+    static size_t s_tdm_cap_frames = 0;
+    if (!s_tdm_buf || s_tdm_cap_frames < frames) {
+        size_t alloc_frames = std::max<size_t>(frames, 512);
+        int16_t* nb = static_cast<int16_t*>(
+            heap_caps_malloc(alloc_frames * 4 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!nb) nb = static_cast<int16_t*>(malloc(alloc_frames * 4 * sizeof(int16_t)));
+        if (!nb) {
+            xSemaphoreGive(s_rx_mtx);
+            return ESP_ERR_NO_MEM;
+        }
+        if (s_tdm_buf) free(s_tdm_buf);
+        s_tdm_buf = nb;
+        s_tdm_cap_frames = alloc_frames;
+    }
+
+    int bytes = static_cast<int>(frames * 4 * sizeof(int16_t));
+    int rc = esp_codec_dev_read(s_input_dev, s_tdm_buf, bytes);
+    if (rc == ESP_CODEC_DEV_OK) {
+        for (size_t i = 0; i < frames; ++i) {
+            dst[i * 2]     = s_tdm_buf[i * 4 + 0];  // MIC1
+            dst[i * 2 + 1] = s_tdm_buf[i * 4 + 2];  // ES8311 DAC AEC loopback ref
+        }
+    }
     xSemaphoreGive(s_rx_mtx);
     if (rc != ESP_CODEC_DEV_OK) {
         return ESP_FAIL;

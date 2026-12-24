@@ -132,14 +132,15 @@ esp_err_t wake_word_engine_init(const WakeWordCallbacks* cbs, bool wake_enabled,
         if (cfg) {
             cfg->aec_init = true;
             cfg->aec_mode = AEC_MODE_SR_LOW_COST;
-            cfg->se_init = true;
+            cfg->se_init = false;
             cfg->vad_init = true;
             cfg->vad_mode = VAD_MODE_2;
             cfg->wakenet_init = (wn_model != nullptr);
             cfg->wakenet_model_name = wn_model;
+            cfg->wakenet_model_name_2 = nullptr;  // Single WakeNet9 keeps CPU headroom for Wi-Fi + RGB LCD
             cfg->wakenet_mode = DET_MODE_90;
-            cfg->afe_perferred_core = 0;
-            cfg->afe_perferred_priority = 5;
+            cfg->afe_perferred_core = 1;          // Keep Core 0 100% free for Wi-Fi/TLS/HTTP/RGB DMA
+            cfg->afe_perferred_priority = 3;
             cfg->afe_ringbuf_size = 40;
             cfg->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
 
@@ -153,11 +154,11 @@ esp_err_t wake_word_engine_init(const WakeWordCallbacks* cbs, bool wake_enabled,
 
     if (s_afe_iface && s_afe_data) {
         s_afe_ready.store(true);
-        xTaskCreatePinnedToCoreWithCaps(afe_feed_task, "afe_feed", 4096, nullptr, 5, nullptr, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        xTaskCreatePinnedToCoreWithCaps(afe_fetch_task, "afe_fetch", 4096, nullptr, 5, nullptr, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        xTaskCreatePinnedToCoreWithCaps(afe_feed_task, "afe_feed", 4096, nullptr, 3, nullptr, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        xTaskCreatePinnedToCoreWithCaps(afe_fetch_task, "afe_fetch", 4096, nullptr, 3, nullptr, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     } else {
         s_afe_ready.store(false);
-        xTaskCreatePinnedToCore(fallback_raw_mic_task, "raw_mic", 4096, nullptr, 4, nullptr, 0);
+        xTaskCreatePinnedToCore(fallback_raw_mic_task, "raw_mic", 4096, nullptr, 3, nullptr, 1);
     }
 
     s_started = true;

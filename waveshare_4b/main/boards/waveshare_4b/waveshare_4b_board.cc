@@ -147,7 +147,7 @@ esp_err_t init_st7701_rgb(void) {
 
     esp_lcd_rgb_panel_config_t rgb_cfg = {};
     rgb_cfg.clk_src = LCD_CLK_SRC_DEFAULT;
-    rgb_cfg.timings.pclk_hz = 16 * 1000 * 1000;
+    rgb_cfg.timings.pclk_hz = 12 * 1000 * 1000;
     rgb_cfg.timings.h_res = LCD_WIDTH;
     rgb_cfg.timings.v_res = LCD_HEIGHT;
     rgb_cfg.timings.hsync_pulse_width = 10;
@@ -159,8 +159,8 @@ esp_err_t init_st7701_rgb(void) {
     rgb_cfg.timings.flags.pclk_active_neg = false;
     rgb_cfg.data_width = 16;
     rgb_cfg.bits_per_pixel = 16;
-    rgb_cfg.num_fbs = 2;
-    rgb_cfg.bounce_buffer_size_px = LCD_WIDTH * 20;
+    rgb_cfg.num_fbs = 1;
+    rgb_cfg.bounce_buffer_size_px = LCD_WIDTH * 10;
     rgb_cfg.dma_burst_size = 64;
     rgb_cfg.hsync_gpio_num = BSP_LCD_HSYNC;
     rgb_cfg.vsync_gpio_num = BSP_LCD_VSYNC;
@@ -416,36 +416,18 @@ esp_err_t board_audio_play_tone(uint16_t freq_hz, uint32_t duration_ms) {
 uint8_t board_audio_get_playback_level(void) { return ws4b_audio_get_playback_level(); }
 bool board_audio_is_playing(void) { return ws4b_audio_is_playing(); }
 
-esp_err_t board_relay_safe_init(int gpio_num, uint8_t active_level) {
-    if (gpio_num < 0) {
-        s_relay_gpio = -1;
-        s_relay_initialized = false;
-        return ESP_OK;
+esp_err_t board_relay_safe_init(int gpio_num, uint8_t /*active_level*/) {
+    // Waveshare 4B controls door exclusively via NUC Hub; GPIO 2 is BSP_LCD_DATA3!
+    if (gpio_num >= 0) {
+        ESP_LOGW(TAG, "Ignoring local relay GPIO %d on Waveshare 4B (protects RGB LCD pins)", gpio_num);
     }
-    if (!GPIO_IS_VALID_OUTPUT_GPIO(static_cast<gpio_num_t>(gpio_num))) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    const uint8_t norm = active_level ? 1 : 0;
-    const uint32_t off = norm ? 0U : 1U;
-    gpio_set_level(static_cast<gpio_num_t>(gpio_num), off);
-    gpio_config_t io = {};
-    io.pin_bit_mask = (1ULL << gpio_num);
-    io.mode = GPIO_MODE_OUTPUT;
-    esp_err_t err = gpio_config(&io);
-    if (err != ESP_OK) return err;
-    gpio_set_level(static_cast<gpio_num_t>(gpio_num), off);
-    s_relay_gpio = gpio_num;
-    s_relay_active_level = norm;
-    s_relay_initialized = true;
+    s_relay_gpio = -1;
+    s_relay_initialized = false;
     return ESP_OK;
 }
 
-esp_err_t board_relay_set(bool energized) {
-    if (!s_relay_initialized || s_relay_gpio < 0) {
-        return ESP_OK;
-    }
-    uint32_t level = energized ? s_relay_active_level : (s_relay_active_level ? 0U : 1U);
-    return gpio_set_level(static_cast<gpio_num_t>(s_relay_gpio), level);
+esp_err_t board_relay_set(bool /*energized*/) {
+    return ESP_OK;
 }
 
 // Unused Grove UART stubs (Waveshare 4B uses NUC Hub over Wi-Fi)

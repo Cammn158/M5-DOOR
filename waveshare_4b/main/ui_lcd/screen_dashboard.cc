@@ -147,6 +147,8 @@ lv_obj_t* screen_dashboard_create(void) {
     s_root = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(s_root, lv_color_hex(0x0B1120), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(s_root, 0, 0);
+    lv_obj_set_style_border_width(s_root, 0, 0);
     lv_obj_set_style_text_font(s_root, &vn_font_16, 0);
     lv_obj_set_style_text_color(s_root, lv_color_hex(0xF8FAFC), 0);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
@@ -159,7 +161,8 @@ lv_obj_t* screen_dashboard_create(void) {
     lv_obj_set_style_bg_color(bar, lv_color_hex(0x1E293B), 0);
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_radius(bar, 0, 0);
-    lv_obj_set_style_pad_hor(bar, 14, 0);
+    lv_obj_set_style_pad_hor(bar, 12, 0);
+    lv_obj_set_style_pad_ver(bar, 0, 0);
     lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
     s_lbl_clock = lv_label_create(bar);
@@ -168,21 +171,23 @@ lv_obj_t* screen_dashboard_create(void) {
 
     s_lbl_icons = lv_label_create(bar);
     lv_label_set_text(s_lbl_icons, "Wi-Fi • 100%");
+    lv_obj_set_width(s_lbl_icons, 185);
+    lv_label_set_long_mode(s_lbl_icons, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_color(s_lbl_icons, lv_color_hex(0x94A3B8), 0);
-    lv_obj_align(s_lbl_icons, LV_ALIGN_CENTER, 10, 0);
+    lv_obj_align(s_lbl_icons, LV_ALIGN_LEFT_MID, 86, 0);
 
     s_btn_ic = lv_btn_create(bar);
-    lv_obj_set_size(s_btn_ic, 86, 34);
+    lv_obj_set_size(s_btn_ic, 82, 34);
     lv_obj_set_style_bg_color(s_btn_ic, lv_color_hex(0x0D9488), 0);
     lv_obj_set_style_radius(s_btn_ic, 10, 0);
-    lv_obj_align(s_btn_ic, LV_ALIGN_RIGHT_MID, -92, 0);
+    lv_obj_align(s_btn_ic, LV_ALIGN_RIGHT_MID, -88, 0);
     lv_obj_add_event_cb(s_btn_ic, on_intercom_click, LV_EVENT_CLICKED, nullptr);
     s_lbl_ic = lv_label_create(s_btn_ic);
     lv_label_set_text(s_lbl_ic, LV_SYMBOL_CALL " Cửa");
     lv_obj_center(s_lbl_ic);
 
     lv_obj_t* btn_eyes = lv_btn_create(bar);
-    lv_obj_set_size(btn_eyes, 84, 34);
+    lv_obj_set_size(btn_eyes, 80, 34);
     lv_obj_set_style_bg_color(btn_eyes, lv_color_hex(0x0284C7), 0);
     lv_obj_set_style_radius(btn_eyes, 10, 0);
     lv_obj_align(btn_eyes, LV_ALIGN_RIGHT_MID, 0, 0);
@@ -217,6 +222,8 @@ lv_obj_t* screen_dashboard_create(void) {
 
     s_lbl_net = lv_label_create(card_door);
     lv_label_set_text(s_lbl_net, "NUC Hub: Đang kết nối • Atom: --");
+    lv_obj_set_width(s_lbl_net, 430);
+    lv_label_set_long_mode(s_lbl_net, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_color(s_lbl_net, lv_color_hex(0x94A3B8), 0);
     lv_obj_align(s_lbl_net, LV_ALIGN_BOTTOM_LEFT, 0, -2);
 

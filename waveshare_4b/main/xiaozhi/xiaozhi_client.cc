@@ -56,7 +56,7 @@ struct ClientCtx {
     char ws_url[160] = {};
     char session_id[64] = {};
     char device_mac[24] = {};
-    char ws_headers[256] = {};
+    char ws_headers[384] = {};
 
     std::atomic<XiaozhiState> state{XiaozhiState::Idle};
     std::atomic<bool> ws_connected{false};
@@ -216,6 +216,8 @@ void handle_ws_text_message(const char* json_str) {
             }
         }
         g_ctx.hello_acked.store(true);
+        ESP_LOGI(TAG, "Xiaozhi hello ACKed! session=%s format=%s",
+                 g_ctx.session_id, g_ctx.use_opus.load() ? "opus" : "pcm");
         set_state_and_notify(XiaozhiState::Idle, "Sẵn sàng • Gọi \"Hi ESP\" hoặc chạm màn hình");
     } else if (std::strcmp(type, "llm") == 0) {
         const cJSON* emo = cJSON_GetObjectItemCaseSensitive(root, "emotion");
@@ -289,7 +291,11 @@ void ws_event_handler(void* /*args*/, esp_event_base_t /*base*/, int32_t event_i
             g_ctx.hello_acked.store(false);
             g_ctx.mic_streaming.store(false);
             board_audio_flush_playback();
-            set_state_and_notify(XiaozhiState::Idle, "Mất kết nối Xiaozhi");
+            set_state_and_notify(XiaozhiState::Idle, "Mất kết nối Xiaozhi — đang thử lại...");
+            if (g_ctx.ota_url[0]) {
+                g_ctx.ota_pending_retry = true;
+                g_ctx.next_ota_retry_ms = now_ms() + 6000;
+            }
             break;
         case WEBSOCKET_EVENT_ERROR:
             g_ctx.ws_connected.store(false);
@@ -446,8 +452,12 @@ void reconnect_websocket(void) {
                 std::snprintf(target_token, sizeof(target_token), "%s", ota.ws_token);
             }
         } else {
-            ESP_LOGW(TAG, "OTA fetch failed (%s) for %s; falling back to configured ws_url",
+            ESP_LOGW(TAG, "OTA fetch failed (%s) for %s; scheduling OTA retry in 5s",
                      esp_err_to_name(ota_err), g_ctx.device_mac);
+            set_state_and_notify(XiaozhiState::Idle, "Đang kết nối lại máy chủ AI...");
+            g_ctx.ota_pending_retry = true;
+            g_ctx.next_ota_retry_ms = now_ms() + 5000;
+            return;
         }
     }
     if (target_ws[0] == '\0') {

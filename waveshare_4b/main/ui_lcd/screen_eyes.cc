@@ -237,16 +237,20 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         lv_obj_add_flag(s_shine_r, LV_OBJ_FLAG_HIDDEN);
     }
 
-    // Eyelid shutters (black masks inside each eye container for clean shape)
-    lv_obj_set_size(s_lid_top_l, w_l + 4, std::max(0, top_lid_l));
-    lv_obj_set_pos(s_lid_top_l, -2, -2);
-    lv_obj_set_size(s_lid_top_r, w_r + 4, std::max(0, top_lid_r));
-    lv_obj_set_pos(s_lid_top_r, -2, -2);
-
-    lv_obj_set_size(s_lid_bot_l, w_l + 4, std::max(0, bot_lid_l));
-    lv_obj_set_pos(s_lid_bot_l, -2, h_l - bot_lid_l + 2);
-    lv_obj_set_size(s_lid_bot_r, w_r + 4, std::max(0, bot_lid_r));
-    lv_obj_set_pos(s_lid_bot_r, -2, h_r - bot_lid_r + 2);
+    // Eyelid shutters (hide completely when height == 0 so rounded edges never leave artifacts)
+    auto apply_lid = [](lv_obj_t* lid, int w, int h, int x, int y) {
+        if (h <= 0) {
+            lv_obj_add_flag(lid, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(lid, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_size(lid, w, h);
+            lv_obj_set_pos(lid, x, y);
+        }
+    };
+    apply_lid(s_lid_top_l, w_l + 4, top_lid_l, -2, -2);
+    apply_lid(s_lid_top_r, w_r + 4, top_lid_r, -2, -2);
+    apply_lid(s_lid_bot_l, w_l + 4, bot_lid_l, -2, h_l - bot_lid_l + 2);
+    apply_lid(s_lid_bot_r, w_r + 4, bot_lid_r, -2, h_r - bot_lid_r + 2);
 
     // Listening pulse halo
     if (s_xz_state == XiaozhiState::Listening) {
@@ -310,6 +314,7 @@ lv_obj_t* make_eye(lv_obj_t* parent, lv_obj_t** out_shine, lv_obj_t** out_top, l
     lv_obj_set_style_radius(lid_t, 12, 0);
     lv_obj_set_style_border_width(lid_t, 0, 0);
     lv_obj_clear_flag(lid_t, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(lid_t, LV_OBJ_FLAG_HIDDEN);
     *out_top = lid_t;
 
     lv_obj_t* lid_b = lv_obj_create(eye);
@@ -319,6 +324,7 @@ lv_obj_t* make_eye(lv_obj_t* parent, lv_obj_t** out_shine, lv_obj_t** out_top, l
     lv_obj_set_style_radius(lid_b, 42, 0);
     lv_obj_set_style_border_width(lid_b, 0, 0);
     lv_obj_clear_flag(lid_b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(lid_b, LV_OBJ_FLAG_HIDDEN);
     *out_bot = lid_b;
 
     return eye;
@@ -330,6 +336,8 @@ lv_obj_t* screen_eyes_create(void) {
     s_root = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(s_root, lv_color_hex(kColorBg), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(s_root, 0, 0);
+    lv_obj_set_style_border_width(s_root, 0, 0);
     lv_obj_set_style_text_font(s_root, &vn_font_16, 0);
     lv_obj_set_style_text_color(s_root, lv_color_hex(0xE2E8F0), 0);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
@@ -356,9 +364,13 @@ lv_obj_t* screen_eyes_create(void) {
     lv_obj_clear_flag(s_halo, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_halo, LV_OBJ_FLAG_HIDDEN);
 
-    // Left & Right Expressive Eyes
+    // Left & Right Expressive Eyes (explicit centered initial positions before first timer tick)
     s_eye_l = make_eye(s_root, &s_shine_l, &s_lid_top_l, &s_lid_bot_l);
+    lv_obj_set_pos(s_eye_l, kLeftCenterX - kEyeW / 2, kEyeCenterY - kEyeH / 2);
+    lv_obj_set_pos(s_shine_l, kEyeW / 5, kEyeH / 6);
     s_eye_r = make_eye(s_root, &s_shine_r, &s_lid_top_r, &s_lid_bot_r);
+    lv_obj_set_pos(s_eye_r, kRightCenterX - kEyeW / 2, kEyeCenterY - kEyeH / 2);
+    lv_obj_set_pos(s_shine_r, kEyeW / 5, kEyeH / 6);
 
     // Speaking / Thinking voice bar
     s_voice_bar = lv_obj_create(s_root);
