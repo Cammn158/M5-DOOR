@@ -14,6 +14,7 @@
 #include "esp_codec_dev_defaults.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -24,11 +25,12 @@ namespace {
 constexpr const char* TAG = "ws4b_audio";
 constexpr float kPi = 3.14159265358979323846f;
 
-// 32768 samples @ 16kHz = ~2.0 seconds of jitter buffer in PSRAM
-constexpr size_t kRingCapacity = 32768;
-constexpr size_t kPrebufferSamples = 2400;   // 150ms pre-buffer eliminates Wi-Fi stutter
-constexpr size_t kOutChunkSamples = 256;     // 16ms per DMA write
-constexpr size_t kFadeSamples = 256;         // 16ms fade-in/out eliminates pops
+// 160000 samples @ 16kHz = 10.0 seconds of jitter/burst buffer in PSRAM
+constexpr size_t kRingCapacity = 160000;
+constexpr size_t kPrebufferSamples = 4800;    // 300ms pre-buffer absorbs Wi-Fi/TLS jitter
+constexpr int64_t kShortClipPrebufMs = 180;   // Flush short <300ms TTS clips promptly
+constexpr size_t kOutChunkSamples = 240;      // 15ms per DMA write (exact divisor of 960 Opus frame)
+constexpr size_t kFadeSamples = 240;          // 15ms fade-in/out eliminates pops
 
 struct ChimeReq {
     bool is_tone;
@@ -194,6 +196,7 @@ void audio_playback_task(void* /*arg*/) {
     int16_t zeros[kOutChunkSamples] = {};
     bool was_streaming = false;
     int idle_silence_chunks = 0;
+    int64_t prebuf_wait_start_ms = 0;
 
     while (true) {
         if (s_flush_req.exchange(false)) {
@@ -201,6 +204,7 @@ void audio_playback_task(void* /*arg*/) {
             s_ring_rd = s_ring_wr = s_ring_count = 0;
             s_prebuffering = true;
             xSemaphoreGive(s_ring_mtx);
+            prebuf_wait_start_ms = 0;
             if (was_streaming) {
                 write_out_chunk(zeros, kOutChunkSamples);
                 was_streaming = false;
@@ -221,6 +225,17 @@ void audio_playback_task(void* /*arg*/) {
         if (s_prebuffering) {
             if (s_ring_count >= kPrebufferSamples) {
                 s_prebuffering = false;
+                prebuf_wait_start_ms = 0;
+            } else if (s_ring_count > 0) {
+                int64_t now_ms = esp_timer_get_time() / 1000LL;
+                if (prebuf_wait_start_ms == 0) {
+                    prebuf_wait_start_ms = now_ms;
+                } else if ((now_ms - prebuf_wait_start_ms) >= kShortClipPrebufMs) {
+                    s_prebuffering = false;
+                    prebuf_wait_start_ms = 0;
+                }
+            } else {
+                prebuf_wait_start_ms = 0;
             }
         }
         if (!s_prebuffering && s_ring_count > 0) {
@@ -229,6 +244,20 @@ void audio_playback_task(void* /*arg*/) {
         xSemaphoreGive(s_ring_mtx);
 
         if (got > 0) {
+            constexpr float kTtsSoftGain = 1.2f;
+            constexpr float kSoftKnee = 24000.0f;
+            constexpr float kSoftRange = 32767.0f - kSoftKnee;
+            for (size_t i = 0; i < got; ++i) {
+                float s = static_cast<float>(chunk[i]) * kTtsSoftGain;
+                if (s > kSoftKnee) {
+                    float over = s - kSoftKnee;
+                    s = kSoftKnee + (kSoftRange * over) / (over + kSoftRange);
+                } else if (s < -kSoftKnee) {
+                    float over = -s - kSoftKnee;
+                    s = -(kSoftKnee + (kSoftRange * over) / (over + kSoftRange));
+                }
+                chunk[i] = static_cast<int16_t>(std::clamp(s, -32768.0f, 32767.0f));
+            }
             if (!was_streaming) {
                 // Smooth 16ms fade-in to eliminate click/pop
                 size_t fn = std::min(got, kFadeSamples);
@@ -249,12 +278,13 @@ void audio_playback_task(void* /*arg*/) {
             update_level_from_pcm(chunk, got);
             write_out_chunk(chunk, kOutChunkSamples);
         } else if (was_streaming) {
-            // Brief underrun grace window (8 chunks = 128ms) emits clean silence before re-arming prebuffer
+            // Brief underrun grace window (10 chunks = 150ms) emits clean silence before re-arming prebuffer
             write_out_chunk(zeros, kOutChunkSamples);
             s_playback_level.store(0);
-            if (++idle_silence_chunks >= 8) {
+            if (++idle_silence_chunks >= 10) {
                 was_streaming = false;
                 s_is_playing.store(false);
+                prebuf_wait_start_ms = 0;
                 xSemaphoreTake(s_ring_mtx, portMAX_DELAY);
                 if (s_ring_count == 0) {
                     s_prebuffering = true;
@@ -292,7 +322,7 @@ esp_err_t ws4b_audio_init(i2c_master_bus_handle_t i2c_bus) {
 
     // 1. Create full-duplex I2S0 channels (STD TX for ES8311 + TDM 4-slot RX for ES7210)
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(AUDIO_I2S_PORT, I2S_ROLE_MASTER);
-    chan_cfg.dma_desc_num = 6;
+    chan_cfg.dma_desc_num = 8;
     chan_cfg.dma_frame_num = 240;
     chan_cfg.auto_clear_after_cb = true;
     esp_err_t err = i2s_new_channel(&chan_cfg, &s_tx_chan, &s_rx_chan);
@@ -398,6 +428,16 @@ esp_err_t ws4b_audio_init(i2c_master_bus_handle_t i2c_bus) {
     out_fs.channel = 1;
     out_fs.sample_rate = AUDIO_SAMPLE_RATE_HZ;
     ESP_ERROR_CHECK(esp_codec_dev_open(s_output_dev, &out_fs));
+    esp_codec_dev_vol_map_t vol_map[] = {
+        {1, -45.0f},
+        {40, -18.0f},
+        {80, 2.0f},
+        {100, 6.0f},
+    };
+    esp_codec_dev_vol_curve_t vol_curve = {};
+    vol_curve.vol_map = vol_map;
+    vol_curve.count = static_cast<int>(sizeof(vol_map) / sizeof(vol_map[0]));
+    ESP_ERROR_CHECK(esp_codec_dev_set_vol_curve(s_output_dev, &vol_curve));
     ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(s_output_dev, s_volume));
 
     esp_codec_dev_sample_info_t in_fs = {};
@@ -511,6 +551,9 @@ esp_err_t ws4b_audio_write_pcm(const int16_t* src, size_t samples, uint32_t time
     size_t written = 0;
     TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
     while (written < samples) {
+        if (s_flush_req.load()) {
+            break;
+        }
         xSemaphoreTake(s_ring_mtx, portMAX_DELAY);
         written += ring_write_locked(src + written, samples - written);
         xSemaphoreGive(s_ring_mtx);

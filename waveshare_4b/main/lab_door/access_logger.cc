@@ -228,6 +228,20 @@ size_t door_logs_get(AccessLogEntry* out_entries, size_t max_entries) {
     return n;
 }
 
+size_t door_logs_get_recent(AccessLogEntry* out_entries, size_t max_entries) {
+    if (!out_entries || max_entries == 0) return 0;
+    ensure_mutex();
+    if (!s_mutex) return 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    size_t n = (s_count < max_entries) ? s_count : max_entries;
+    for (size_t i = 0; i < n; ++i) {
+        size_t idx = (s_head + s_count - 1 - i) % LOG_MAX_ENTRIES;
+        out_entries[i] = s_ring[idx];
+    }
+    xSemaphoreGive(s_mutex);
+    return n;
+}
+
 esp_err_t door_logs_export_csv(char* out_buf, size_t buf_size, size_t* out_len) {
     ensure_mutex();
     if (!s_mutex) return ESP_ERR_NO_MEM;

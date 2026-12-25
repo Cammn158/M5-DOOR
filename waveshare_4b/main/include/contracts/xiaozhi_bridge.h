@@ -37,15 +37,25 @@ struct XiaozhiReadOnlyCallbacks {
     DoorStatus (*get_status)(void);
     void (*get_week_schedule)(DaySchedule out_days[7], bool* out_lockdown);
     esp_err_t (*ring_doorbell)(const char* message);
-    esp_err_t (*set_voice)(const char* voice_id);
     void (*on_state_change)(XiaozhiState state, const char* subtitle);
     void (*on_emotion_change)(XiaozhiEmotion emotion);
+};
+
+struct XiaozhiDeviceInfo {
+    char device_mac[24];
+    char client_id[40];
+    char activation_code[16];
+    char activation_message[128];
+    bool connected;
 };
 
 esp_err_t xiaozhi_bridge_init(const XiaozhiReadOnlyCallbacks* cbs);
 XiaozhiState xiaozhi_get_state(void);
 bool xiaozhi_is_connected(void);
+bool xiaozhi_is_session_busy(void);
 bool xiaozhi_is_wake_word_active(void);
+void xiaozhi_get_device_info(XiaozhiDeviceInfo* out);
+void xiaozhi_trigger_reconnect(void);
 
 // Touch / button controls:
 // - If Speaking: barge-in stops playback immediately.
@@ -55,12 +65,6 @@ void xiaozhi_on_touch_press(void);
 void xiaozhi_on_touch_release(void);
 void xiaozhi_toggle_chat(void);
 
-esp_err_t xiaozhi_sync_agent_settings(const char* manager_url,
-                                      const char* token,
-                                      const char* agent_id,
-                                      const char* voice_id,
-                                      const char* system_prompt);
-
 esp_err_t xiaozhi_apply_runtime_config(const char* ota_url,
                                        const char* ws_url,
                                        uint8_t volume,
@@ -68,5 +72,16 @@ esp_err_t xiaozhi_apply_runtime_config(const char* ota_url,
                                        bool wake_word_enabled,
                                        bool aec_enabled,
                                        uint8_t follow_up_sec);
+
+esp_err_t xiaozhi_apply_wake_config(bool wake_word_enabled,
+                                    bool aec_enabled,
+                                    uint8_t wake_mode,
+                                    const char* wake_model,
+                                    const char* wake_phrase,
+                                    uint8_t wake_sensitivity);
+
+void xiaozhi_get_active_wake_label(char* out, size_t len);
+void xiaozhi_set_mic_paused(bool paused);
+void xiaozhi_set_focus_mode(bool enabled);
 
 XiaozhiEmotion xiaozhi_parse_emotion(const char* name);

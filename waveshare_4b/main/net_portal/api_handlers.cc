@@ -15,6 +15,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
+#include "ui_lcd_bridge.h"
 #include "wifi_dual_manager.h"
 #include "xiaozhi_bridge.h"
 
@@ -88,9 +89,11 @@ void get_client_ip(httpd_req_t* req, char* out_ip, size_t out_len) {
         if (addr.ss_family == AF_INET) {
             auto* s4 = reinterpret_cast<struct sockaddr_in*>(&addr);
             inet_ntop(AF_INET, &s4->sin_addr, out_ip, static_cast<socklen_t>(out_len));
+#if CONFIG_LWIP_IPV6
         } else if (addr.ss_family == AF_INET6) {
             auto* s6 = reinterpret_cast<struct sockaddr_in6*>(&addr);
             inet_ntop(AF_INET6, &s6->sin6_addr, out_ip, static_cast<socklen_t>(out_len));
+#endif
         }
     }
 }
@@ -763,17 +766,27 @@ esp_err_t handle_get_admin_xiaozhi(httpd_req_t* req) {
     cJSON_AddBoolToObject(root, "ok", true);
     cJSON_AddStringToObject(root, "ota_url", cfg.ota_url);
     cJSON_AddStringToObject(root, "ws_url", cfg.ws_url);
-    cJSON_AddStringToObject(root, "manager_url", cfg.manager_url);
-    cJSON_AddStringToObject(root, "manager_token", cfg.manager_token[0] ? "***" : "");
-    cJSON_AddBoolToObject(root, "manager_token_set", cfg.manager_token[0] != '\0');
-    cJSON_AddStringToObject(root, "agent_id", cfg.agent_id);
-    cJSON_AddStringToObject(root, "voice_id", cfg.voice_id);
-    cJSON_AddStringToObject(root, "system_prompt", cfg.system_prompt);
     cJSON_AddNumberToObject(root, "volume", cfg.volume);
     cJSON_AddNumberToObject(root, "brightness", cfg.brightness);
     cJSON_AddBoolToObject(root, "wake_word_enabled", cfg.wake_word_enabled);
     cJSON_AddBoolToObject(root, "aec_enabled", cfg.aec_enabled);
     cJSON_AddNumberToObject(root, "follow_up_sec", cfg.follow_up_sec);
+    cJSON_AddNumberToObject(root, "wake_mode", cfg.wake_mode);
+    cJSON_AddStringToObject(root, "wake_model", cfg.wake_model);
+    cJSON_AddStringToObject(root, "wake_phrase", cfg.wake_phrase);
+    cJSON_AddNumberToObject(root, "wake_sensitivity", cfg.wake_sensitivity);
+
+    char wake_label[64] = "";
+    xiaozhi_get_active_wake_label(wake_label, sizeof(wake_label));
+    cJSON_AddStringToObject(root, "active_wake_label", wake_label);
+
+    XiaozhiDeviceInfo info = {};
+    xiaozhi_get_device_info(&info);
+    cJSON_AddStringToObject(root, "device_mac", info.device_mac);
+    cJSON_AddStringToObject(root, "client_id", info.client_id);
+    cJSON_AddStringToObject(root, "activation_code", info.activation_code);
+    cJSON_AddStringToObject(root, "activation_message", info.activation_message);
+    cJSON_AddBoolToObject(root, "connected", info.connected);
     return send_cjson(req, "200 OK", root);
 }
 
@@ -797,21 +810,6 @@ esp_err_t handle_put_admin_xiaozhi(httpd_req_t* req) {
 
     read_str("ota_url", cfg.ota_url, sizeof(cfg.ota_url));
     read_str("ws_url", cfg.ws_url, sizeof(cfg.ws_url));
-    read_str("manager_url", cfg.manager_url, sizeof(cfg.manager_url));
-    read_str("agent_id", cfg.agent_id, sizeof(cfg.agent_id));
-    read_str("voice_id", cfg.voice_id, sizeof(cfg.voice_id));
-    read_str("system_prompt", cfg.system_prompt, sizeof(cfg.system_prompt));
-
-    const cJSON* tok = cJSON_GetObjectItemCaseSensitive(body, "manager_token");
-    if (cJSON_IsString(tok) && tok->valuestring) {
-        if (strcmp(tok->valuestring, "***") != 0 && tok->valuestring[0] != '\0') {
-            copy_str(cfg.manager_token, sizeof(cfg.manager_token), tok->valuestring);
-        } else {
-            cfg.manager_token[0] = '\0';  // Keep existing in door_set_xiaozhi_config
-        }
-    } else {
-        cfg.manager_token[0] = '\0';
-    }
 
     const cJSON* vol = cJSON_GetObjectItemCaseSensitive(body, "volume");
     if (cJSON_IsNumber(vol)) {
@@ -836,6 +834,17 @@ esp_err_t handle_put_admin_xiaozhi(httpd_req_t* req) {
         int s = fu->valueint;
         cfg.follow_up_sec = static_cast<uint8_t>(s < 0 ? 0 : (s > 30 ? 30 : s));
     }
+    const cJSON* wm = cJSON_GetObjectItemCaseSensitive(body, "wake_mode");
+    if (cJSON_IsNumber(wm)) {
+        cfg.wake_mode = (wm->valueint == 1) ? 1 : 0;
+    }
+    read_str("wake_model", cfg.wake_model, sizeof(cfg.wake_model));
+    read_str("wake_phrase", cfg.wake_phrase, sizeof(cfg.wake_phrase));
+    const cJSON* ws = cJSON_GetObjectItemCaseSensitive(body, "wake_sensitivity");
+    if (cJSON_IsNumber(ws)) {
+        int s = ws->valueint;
+        cfg.wake_sensitivity = static_cast<uint8_t>(s < 1 ? 1 : (s > 100 ? 100 : s));
+    }
     cJSON_Delete(body);
 
     esp_err_t err = door_set_xiaozhi_config(&cfg);
@@ -846,44 +855,182 @@ esp_err_t handle_put_admin_xiaozhi(httpd_req_t* req) {
     door_get_xiaozhi_config(&cfg);
     xiaozhi_apply_runtime_config(cfg.ota_url, cfg.ws_url, cfg.volume, cfg.brightness,
                                  cfg.wake_word_enabled, cfg.aec_enabled, cfg.follow_up_sec);
-    return send_json_str(req, "200 OK", "{\"ok\":true}");
+    xiaozhi_apply_wake_config(cfg.wake_word_enabled, cfg.aec_enabled,
+                              cfg.wake_mode, cfg.wake_model,
+                              cfg.wake_phrase, cfg.wake_sensitivity);
+
+    char wake_label[64] = "";
+    xiaozhi_get_active_wake_label(wake_label, sizeof(wake_label));
+    cJSON* resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", true);
+    cJSON_AddStringToObject(resp, "active_wake_label", wake_label);
+    return send_cjson(req, "200 OK", resp);
 }
 
-esp_err_t handle_post_admin_xiaozhi_sync(httpd_req_t* req) {
+void format_hex_color(uint32_t color, char out[8]) {
+    snprintf(out, 8, "#%06lx", static_cast<unsigned long>(color & 0xFFFFFFU));
+}
+
+bool parse_color_field(const cJSON* obj, const char* key, uint32_t* out) {
+    const cJSON* item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!item || !out) return false;
+    if (cJSON_IsNumber(item)) {
+        *out = static_cast<uint32_t>(item->valuedouble) & 0xFFFFFFU;
+        return true;
+    }
+    if (cJSON_IsString(item) && item->valuestring) {
+        const char* s = item->valuestring;
+        if (s[0] == '#') {
+            ++s;
+        } else if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+            s += 2;
+        }
+        if (strlen(s) == 6) {
+            char* endp = nullptr;
+            unsigned long val = strtoul(s, &endp, 16);
+            if (endp && *endp == '\0') {
+                *out = static_cast<uint32_t>(val) & 0xFFFFFFU;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+esp_err_t handle_get_admin_eyes(httpd_req_t* req) {
     if (!require_admin(req)) {
         return ESP_OK;
     }
-    XiaozhiConfig cfg = {};
-    door_get_xiaozhi_config(&cfg);
-
-    cJSON* body = parse_req_json(req, true);
-    if (body) {
-        auto read_nonempty = [&](const char* key, char* dst, size_t dst_len) {
-            const cJSON* item = cJSON_GetObjectItemCaseSensitive(body, key);
-            if (cJSON_IsString(item) && item->valuestring && item->valuestring[0] != '\0') {
-                copy_str(dst, dst_len, item->valuestring);
-            }
-        };
-        read_nonempty("manager_url", cfg.manager_url, sizeof(cfg.manager_url));
-        read_nonempty("agent_id", cfg.agent_id, sizeof(cfg.agent_id));
-        read_nonempty("voice_id", cfg.voice_id, sizeof(cfg.voice_id));
-        read_nonempty("system_prompt", cfg.system_prompt, sizeof(cfg.system_prompt));
-
-        const cJSON* tok = cJSON_GetObjectItemCaseSensitive(body, "manager_token");
-        if (cJSON_IsString(tok) && tok->valuestring &&
-            tok->valuestring[0] != '\0' && strcmp(tok->valuestring, "***") != 0) {
-            copy_str(cfg.manager_token, sizeof(cfg.manager_token), tok->valuestring);
-        }
-        cJSON_Delete(body);
+    EyesConfig cfg = {};
+    if (door_get_eyes_config(&cfg) != ESP_OK) {
+        door_get_default_eyes_config(&cfg);
     }
 
-    esp_err_t err = xiaozhi_sync_agent_settings(
-        cfg.manager_url, cfg.manager_token, cfg.agent_id, cfg.voice_id, cfg.system_prompt);
+    char hex[8] = "";
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddNumberToObject(root, "style", cfg.style);
+    format_hex_color(cfg.bg_color, hex);
+    cJSON_AddStringToObject(root, "bg_color", hex);
+    format_hex_color(cfg.idle_color, hex);
+    cJSON_AddStringToObject(root, "idle_color", hex);
+    format_hex_color(cfg.listen_color, hex);
+    cJSON_AddStringToObject(root, "listen_color", hex);
+    format_hex_color(cfg.speak_color, hex);
+    cJSON_AddStringToObject(root, "speak_color", hex);
+    format_hex_color(cfg.think_color, hex);
+    cJSON_AddStringToObject(root, "think_color", hex);
+    cJSON_AddNumberToObject(root, "eye_w", cfg.eye_w);
+    cJSON_AddNumberToObject(root, "eye_h", cfg.eye_h);
+    cJSON_AddNumberToObject(root, "eye_radius", cfg.eye_radius);
+    cJSON_AddNumberToObject(root, "eye_gap", cfg.eye_gap);
+    cJSON_AddNumberToObject(root, "glow_level", cfg.glow_level);
+    cJSON_AddBoolToObject(root, "blink_enabled", cfg.blink_enabled);
+    cJSON_AddBoolToObject(root, "gaze_enabled", cfg.gaze_enabled);
+    cJSON_AddBoolToObject(root, "show_top_bar", cfg.show_top_bar);
+    cJSON_AddBoolToObject(root, "show_subtitle", cfg.show_subtitle);
+    cJSON_AddBoolToObject(root, "show_voice_fx", cfg.show_voice_fx);
+    cJSON_AddNumberToObject(root, "idle_return_sec", cfg.idle_return_sec);
+    return send_cjson(req, "200 OK", root);
+}
+
+esp_err_t handle_put_admin_eyes(httpd_req_t* req) {
+    if (!require_admin(req)) {
+        return ESP_OK;
+    }
+    cJSON* body = parse_req_json(req);
+    if (!body) {
+        return send_error_json(req, "400 Bad Request", "invalid_json", "Du lieu JSON khong hop le");
+    }
+
+    EyesConfig cfg = {};
+    const cJSON* rst = cJSON_GetObjectItemCaseSensitive(body, "reset");
+    if (cJSON_IsBool(rst) && cJSON_IsTrue(rst)) {
+        door_get_default_eyes_config(&cfg);
+    } else if (door_get_eyes_config(&cfg) != ESP_OK) {
+        door_get_default_eyes_config(&cfg);
+    }
+
+    const cJSON* st = cJSON_GetObjectItemCaseSensitive(body, "style");
+    if (cJSON_IsNumber(st) && st->valueint >= 0 && st->valueint <= 4) {
+        cfg.style = static_cast<uint8_t>(st->valueint);
+    }
+    parse_color_field(body, "bg_color", &cfg.bg_color);
+    parse_color_field(body, "idle_color", &cfg.idle_color);
+    parse_color_field(body, "listen_color", &cfg.listen_color);
+    parse_color_field(body, "speak_color", &cfg.speak_color);
+    parse_color_field(body, "think_color", &cfg.think_color);
+
+    const cJSON* ew = cJSON_GetObjectItemCaseSensitive(body, "eye_w");
+    if (cJSON_IsNumber(ew)) cfg.eye_w = static_cast<uint16_t>(ew->valueint < 0 ? 0 : ew->valueint);
+    const cJSON* eh = cJSON_GetObjectItemCaseSensitive(body, "eye_h");
+    if (cJSON_IsNumber(eh)) cfg.eye_h = static_cast<uint16_t>(eh->valueint < 0 ? 0 : eh->valueint);
+    const cJSON* er = cJSON_GetObjectItemCaseSensitive(body, "eye_radius");
+    if (cJSON_IsNumber(er)) cfg.eye_radius = static_cast<uint8_t>(er->valueint < 0 ? 0 : (er->valueint > 255 ? 255 : er->valueint));
+    const cJSON* eg = cJSON_GetObjectItemCaseSensitive(body, "eye_gap");
+    if (cJSON_IsNumber(eg)) cfg.eye_gap = static_cast<uint8_t>(eg->valueint < 0 ? 0 : (eg->valueint > 255 ? 255 : eg->valueint));
+    const cJSON* gl = cJSON_GetObjectItemCaseSensitive(body, "glow_level");
+    if (cJSON_IsNumber(gl)) cfg.glow_level = static_cast<uint8_t>(gl->valueint < 0 ? 0 : (gl->valueint > 100 ? 100 : gl->valueint));
+
+    const cJSON* bl = cJSON_GetObjectItemCaseSensitive(body, "blink_enabled");
+    if (cJSON_IsBool(bl)) cfg.blink_enabled = cJSON_IsTrue(bl);
+    const cJSON* gz = cJSON_GetObjectItemCaseSensitive(body, "gaze_enabled");
+    if (cJSON_IsBool(gz)) cfg.gaze_enabled = cJSON_IsTrue(gz);
+    const cJSON* tb = cJSON_GetObjectItemCaseSensitive(body, "show_top_bar");
+    if (cJSON_IsBool(tb)) cfg.show_top_bar = cJSON_IsTrue(tb);
+    const cJSON* sb = cJSON_GetObjectItemCaseSensitive(body, "show_subtitle");
+    if (cJSON_IsBool(sb)) cfg.show_subtitle = cJSON_IsTrue(sb);
+    const cJSON* vf = cJSON_GetObjectItemCaseSensitive(body, "show_voice_fx");
+    if (cJSON_IsBool(vf)) cfg.show_voice_fx = cJSON_IsTrue(vf);
+    const cJSON* ir = cJSON_GetObjectItemCaseSensitive(body, "idle_return_sec");
+    if (cJSON_IsNumber(ir)) {
+        cfg.idle_return_sec = static_cast<uint16_t>(ir->valueint < 0 ? 0 : ir->valueint);
+    }
+    cJSON_Delete(body);
+
+    esp_err_t err = door_set_eyes_config(&cfg);
     if (err != ESP_OK) {
-        return send_error_json(req, "502 Bad Gateway", "sync_failed",
-                               "Dong bo voi xiaozhi-esp32-server that bai");
+        return send_error_json(req, "400 Bad Request", "save_failed", "Luu cau hinh Mat AI that bai");
     }
-    return send_json_str(req, "200 OK", "{\"ok\":true,\"message\":\"Da dong bo Agent voi Server\"}");
+    door_get_eyes_config(&cfg);
+    ui_lcd_set_eyes_config(&cfg);
+    return send_json_str(req, "200 OK", "{\"ok\":true}");
+}
+
+esp_err_t handle_post_admin_eyes_test(httpd_req_t* req) {
+    if (!require_admin(req)) {
+        return ESP_OK;
+    }
+    cJSON* body = parse_req_json(req, true);
+    if (!body) {
+        return send_error_json(req, "400 Bad Request", "invalid_json", nullptr);
+    }
+    char emo_str[32] = "happy";
+    const cJSON* em = cJSON_GetObjectItemCaseSensitive(body, "emotion");
+    if (cJSON_IsString(em) && em->valuestring && em->valuestring[0] != '\0') {
+        copy_str(emo_str, sizeof(emo_str), em->valuestring);
+    }
+    uint32_t dur_ms = 4000;
+    const cJSON* dur = cJSON_GetObjectItemCaseSensitive(body, "duration_ms");
+    if (cJSON_IsNumber(dur)) {
+        int d = dur->valueint;
+        if (d < 500) d = 500;
+        if (d > 15000) d = 15000;
+        dur_ms = static_cast<uint32_t>(d);
+    }
+    cJSON_Delete(body);
+
+    XiaozhiEmotion emo = xiaozhi_parse_emotion(emo_str);
+    ui_lcd_test_emotion(emo, dur_ms);
+    return send_json_str(req, "200 OK", "{\"ok\":true}");
+}
+
+esp_err_t handle_post_admin_xiaozhi_reconnect(httpd_req_t* req) {
+    if (!require_admin(req)) {
+        return ESP_OK;
+    }
+    xiaozhi_trigger_reconnect();
+    return send_json_str(req, "200 OK", "{\"ok\":true}");
 }
 
 esp_err_t handle_put_admin_security(httpd_req_t* req) {
@@ -1441,6 +1588,13 @@ esp_err_t handle_post_system_backup(httpd_req_t* req) {
     if (door_get_xiaozhi_config(&xcfg) == ESP_OK) {
         xiaozhi_apply_runtime_config(xcfg.ota_url, xcfg.ws_url, xcfg.volume, xcfg.brightness,
                                      xcfg.wake_word_enabled, xcfg.aec_enabled, xcfg.follow_up_sec);
+        xiaozhi_apply_wake_config(xcfg.wake_word_enabled, xcfg.aec_enabled,
+                                  xcfg.wake_mode, xcfg.wake_model,
+                                  xcfg.wake_phrase, xcfg.wake_sensitivity);
+    }
+    EyesConfig ecfg = {};
+    if (door_get_eyes_config(&ecfg) == ESP_OK) {
+        ui_lcd_set_eyes_config(&ecfg);
     }
     return send_json_str(req, "200 OK", "{\"ok\":true}");
 }
@@ -1482,7 +1636,10 @@ esp_err_t api_handlers_register(httpd_handle_t server) {
         {"/api/admin/hub", HTTP_PUT, handle_put_admin_hub, nullptr},
         {"/api/admin/xiaozhi", HTTP_GET, handle_get_admin_xiaozhi, nullptr},
         {"/api/admin/xiaozhi", HTTP_PUT, handle_put_admin_xiaozhi, nullptr},
-        {"/api/admin/xiaozhi/sync-agent", HTTP_POST, handle_post_admin_xiaozhi_sync, nullptr},
+        {"/api/admin/xiaozhi/reconnect", HTTP_POST, handle_post_admin_xiaozhi_reconnect, nullptr},
+        {"/api/admin/eyes", HTTP_GET, handle_get_admin_eyes, nullptr},
+        {"/api/admin/eyes", HTTP_PUT, handle_put_admin_eyes, nullptr},
+        {"/api/admin/eyes/test", HTTP_POST, handle_post_admin_eyes_test, nullptr},
         {"/api/admin/security", HTTP_PUT, handle_put_admin_security, nullptr},
         {"/api/admin/logs", HTTP_GET, handle_get_admin_logs, nullptr},
         {"/api/admin/logs", HTTP_DELETE, handle_delete_admin_logs, nullptr},

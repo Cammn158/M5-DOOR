@@ -35,7 +35,7 @@ $argsList = @(
     $esp, "--chip", "esp32s3", "--port", $Port, "--baud", "$Baud",
     "--before", "default_reset", "--after", "hard_reset",
     "write_flash", "-z",
-    "--flash_mode", "qio", "--flash_freq", "80m", "--flash_size", "16MB",
+    "--flash_mode", "dio", "--flash_freq", "80m", "--flash_size", "16MB",
     "0x0000", $bootloader,
     "0x8000", $partitions,
     "0xd000", $otadata,

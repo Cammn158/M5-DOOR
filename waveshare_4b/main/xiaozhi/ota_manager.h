@@ -27,9 +27,11 @@ esp_err_t ota_parse_response_json(const char* json_str, XiaozhiOtaInfo* out_info
 
 esp_err_t ota_fetch_metadata(const char* ota_url,
                              const char* device_id,
+                             const char* client_id,
                              XiaozhiOtaInfo* out_info);
 
 void ota_get_device_id(char* out_mac, size_t len);
+void ota_get_client_id(char* out_uuid, size_t len);
 
 #ifdef __cplusplus
 }

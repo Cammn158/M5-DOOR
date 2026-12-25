@@ -1,21 +1,43 @@
 #include "screen_door_alert.h"
 
+#include <algorithm>
 #include <cstdio>
 
+#include "esp_timer.h"
 #include "lab_door/nuc_hub_client.h"
+#include "ui_lcd_internal.h"
 #include "vn_font_16.h"
 
 namespace {
 
 lv_obj_t* s_alert = nullptr;
+lv_obj_t* s_bar_cd = nullptr;
 lv_timer_t* s_timer = nullptr;
+int64_t s_start_ms = 0;
+uint32_t s_total_ms = 3000;
+
+int64_t now_ms() { return esp_timer_get_time() / 1000LL; }
 
 void on_timer_cb(lv_timer_t* /*t*/) {
-    screen_door_alert_hide();
+    if (!s_alert) {
+        screen_door_alert_hide();
+        return;
+    }
+    int64_t elapsed = now_ms() - s_start_ms;
+    if (elapsed >= static_cast<int64_t>(s_total_ms)) {
+        screen_door_alert_hide();
+        return;
+    }
+    if (s_bar_cd && s_total_ms > 0) {
+        int rem_pct = static_cast<int>(std::clamp<int64_t>(
+            100LL - (elapsed * 100LL) / static_cast<int64_t>(s_total_ms), 0LL, 100LL));
+        lv_bar_set_value(s_bar_cd, rem_pct, LV_ANIM_OFF);
+    }
 }
 
 void on_dismiss_click(lv_event_t* e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        ui_lcd_note_user_touch();
         screen_door_alert_hide();
     }
 }
@@ -23,6 +45,7 @@ void on_dismiss_click(lv_event_t* e) {
 void on_bell_unlock_click(lv_event_t* e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
         lv_event_stop_bubbling(e);
+        ui_lcd_note_user_touch();
         door_desk_unlock_async("panel_4b");
         screen_door_alert_hide();
     }
@@ -31,7 +54,13 @@ void on_bell_unlock_click(lv_event_t* e) {
 void on_bell_intercom_click(lv_event_t* e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
         lv_event_stop_bubbling(e);
-        nuc_hub_intercom_toggle();
+        ui_lcd_note_user_touch();
+        // Start 2-way Intercom (auto-pauses Xiaozhi/music via xiaozhi_set_mic_paused)
+        // and dismiss popup while keeping the red Ambient Edge Frame active.
+        if (!nuc_hub_intercom_is_active()) {
+            nuc_hub_intercom_start();
+        }
+        screen_door_alert_hide();
     }
 }
 
@@ -71,13 +100,14 @@ void screen_door_alert_show(lv_obj_t* parent, DoorUiEvent evt, const char* actor
     }
 
     s_alert = lv_obj_create(parent);
-    lv_obj_set_size(s_alert, 420, show_quick_unlock ? 210 : 148);
+    lv_obj_set_size(s_alert, 420, show_quick_unlock ? 216 : 152);
     lv_obj_align(s_alert, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_bg_color(s_alert, lv_color_hex(0x0F172A), 0);
     lv_obj_set_style_bg_opa(s_alert, LV_OPA_90, 0);
     lv_obj_set_style_radius(s_alert, 18, 0);
     lv_obj_set_style_border_width(s_alert, 3, 0);
     lv_obj_set_style_border_color(s_alert, lv_color_hex(border_hex), 0);
+    lv_obj_set_style_shadow_width(s_alert, 0, 0);
     lv_obj_set_style_text_font(s_alert, &vn_font_16, 0);
     lv_obj_clear_flag(s_alert, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_alert, LV_OBJ_FLAG_CLICKABLE);
@@ -86,7 +116,7 @@ void screen_door_alert_show(lv_obj_t* parent, DoorUiEvent evt, const char* actor
     lv_obj_t* lbl_title = lv_label_create(s_alert);
     lv_label_set_text(lbl_title, title_txt);
     lv_obj_set_style_text_color(lbl_title, lv_color_hex(border_hex), 0);
-    lv_obj_align(lbl_title, LV_ALIGN_TOP_MID, 0, 6);
+    lv_obj_align(lbl_title, LV_ALIGN_TOP_MID, 0, 4);
 
     char body[160];
     std::snprintf(body, sizeof(body), "%s\n%s",
@@ -98,14 +128,15 @@ void screen_door_alert_show(lv_obj_t* parent, DoorUiEvent evt, const char* actor
     lv_label_set_long_mode(lbl_body, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(lbl_body, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(lbl_body, lv_color_hex(0xF8FAFC), 0);
-    lv_obj_align(lbl_body, LV_ALIGN_TOP_MID, 0, 42);
+    lv_obj_align(lbl_body, LV_ALIGN_TOP_MID, 0, 38);
 
     if (show_quick_unlock) {
         lv_obj_t* btn = lv_btn_create(s_alert);
         lv_obj_set_size(btn, 180, 48);
         lv_obj_set_style_radius(btn, 12, 0);
         lv_obj_set_style_bg_color(btn, lv_color_hex(0x16A34A), 0);
-        lv_obj_align(btn, LV_ALIGN_BOTTOM_LEFT, 8, -4);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_align(btn, LV_ALIGN_BOTTOM_LEFT, 8, -14);
         lv_obj_add_event_cb(btn, on_bell_unlock_click, LV_EVENT_CLICKED, nullptr);
         lv_obj_t* lb = lv_label_create(btn);
         lv_label_set_text(lb, LV_SYMBOL_OK " MỞ CỬA");
@@ -115,16 +146,31 @@ void screen_door_alert_show(lv_obj_t* parent, DoorUiEvent evt, const char* actor
         lv_obj_set_size(btn_ic, 180, 48);
         lv_obj_set_style_radius(btn_ic, 12, 0);
         lv_obj_set_style_bg_color(btn_ic, lv_color_hex(0x0284C7), 0);
-        lv_obj_align(btn_ic, LV_ALIGN_BOTTOM_RIGHT, -8, -4);
+        lv_obj_set_style_shadow_width(btn_ic, 0, 0);
+        lv_obj_align(btn_ic, LV_ALIGN_BOTTOM_RIGHT, -8, -14);
         lv_obj_add_event_cb(btn_ic, on_bell_intercom_click, LV_EVENT_CLICKED, nullptr);
         lv_obj_t* lic = lv_label_create(btn_ic);
-        lv_label_set_text(lic, LV_SYMBOL_CALL " ĐÀM THOẠI");
+        lv_label_set_text(lic, LV_SYMBOL_CALL " NÓI CHUYỆN");
         lv_obj_center(lic);
     }
 
-    uint32_t dur = (duration_ms > 500) ? duration_ms : 3000;
-    s_timer = lv_timer_create(on_timer_cb, dur, nullptr);
-    lv_timer_set_repeat_count(s_timer, 1);
+    // 4px smooth countdown bar at bottom edge
+    s_bar_cd = lv_bar_create(s_alert);
+    lv_obj_set_size(s_bar_cd, 384, 4);
+    lv_obj_align(s_bar_cd, LV_ALIGN_BOTTOM_MID, 0, -2);
+    lv_bar_set_range(s_bar_cd, 0, 100);
+    lv_bar_set_value(s_bar_cd, 100, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(s_bar_cd, lv_color_hex(0x1E293B), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_bar_cd, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_bar_cd, lv_color_hex(border_hex), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s_bar_cd, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_bar_cd, 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_bar_cd, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_shadow_width(s_bar_cd, 0, LV_PART_MAIN);
+
+    s_total_ms = (duration_ms > 500) ? duration_ms : 3000;
+    s_start_ms = now_ms();
+    s_timer = lv_timer_create(on_timer_cb, 50, nullptr);
 }
 
 void screen_door_alert_hide(void) {
@@ -135,5 +181,6 @@ void screen_door_alert_hide(void) {
     if (s_alert) {
         lv_obj_del(s_alert);
         s_alert = nullptr;
+        s_bar_cd = nullptr;
     }
 }

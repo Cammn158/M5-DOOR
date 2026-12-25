@@ -60,6 +60,30 @@ struct XiaozhiConfig {
     bool wake_word_enabled;
     bool aec_enabled;
     uint8_t follow_up_sec;
+    uint8_t wake_mode;        // 0=WakeNet9 preset, 1=MultiNet7 custom phrase
+    char wake_model[40];      // e.g. "wn9_hiesp", "wn9_nihaoxiaozhi_tts", "wn9_jarvis_tts"
+    char wake_phrase[48];     // Custom English phrase for MultiNet7 (e.g. "hey lab")
+    uint8_t wake_sensitivity; // 1..100 (default 60)
+};
+
+struct EyesConfig {
+    uint8_t style;            // 0=Vector, 1=Kawaii, 2=CyberNeon, 3=Minimal, 4=Mecha
+    uint32_t bg_color;        // 0xRRGGBB
+    uint32_t idle_color;      // 0xRRGGBB
+    uint32_t listen_color;    // 0xRRGGBB
+    uint32_t speak_color;     // 0xRRGGBB
+    uint32_t think_color;     // 0xRRGGBB
+    uint16_t eye_w;           // 70..170
+    uint16_t eye_h;           // 70..190
+    uint8_t eye_radius;       // 4..85
+    uint8_t eye_gap;          // 20..120 (gap between inner edges)
+    uint8_t glow_level;       // 0..100
+    bool blink_enabled;
+    bool gaze_enabled;
+    bool show_top_bar;
+    bool show_subtitle;
+    bool show_voice_fx;
+    uint16_t idle_return_sec; // 0=never, 5..120
 };
 
 struct RelayConfig {
@@ -85,6 +109,7 @@ struct DoorConfig {
     uint16_t face_cooldown_ms;
     float face_min_conf;
     XiaozhiConfig xiaozhi;
+    EyesConfig eyes;
     bool pin_configured;
     char pin_hash[65];
     char pin_salt[33];
@@ -160,6 +185,8 @@ bool door_get_latch_mode(void);
 esp_err_t door_set_latch_mode(bool enabled);
 void door_tick_schedule_latch(void);
 esp_err_t door_ring_bell(const char* source, const char* message);
+void door_set_quiet_mode(bool quiet);
+bool door_is_quiet_mode(void);
 
 // Admin authentication
 esp_err_t door_admin_login(const char* user,
@@ -183,6 +210,11 @@ esp_err_t door_get_hub_config(HubConfig* out);
 esp_err_t door_set_hub_config(const HubConfig* in);
 esp_err_t door_get_xiaozhi_config(XiaozhiConfig* out);
 esp_err_t door_set_xiaozhi_config(const XiaozhiConfig* in);
+void door_get_display_audio(uint8_t* out_brightness, uint8_t* out_volume);
+esp_err_t door_set_display_audio(int brightness, int volume);
+void door_get_default_eyes_config(EyesConfig* out);
+esp_err_t door_get_eyes_config(EyesConfig* out);
+esp_err_t door_set_eyes_config(const EyesConfig* in);
 esp_err_t door_set_member_pin(const char* new_pin);
 esp_err_t door_set_admin_password(const char* new_pass);
 esp_err_t door_set_rate_limit(uint8_t max_attempts, uint16_t lockout_sec);
@@ -204,6 +236,7 @@ esp_err_t door_face_get_preview_jpeg(uint8_t* out_buf, size_t max_len, size_t* o
 
 // Logs & Backup/Restore/Reset
 size_t door_logs_get(AccessLogEntry* out_entries, size_t max_entries);
+size_t door_logs_get_recent(AccessLogEntry* out_entries, size_t max_entries);
 esp_err_t door_logs_export_csv(char* out_buf, size_t buf_size, size_t* out_len);
 esp_err_t door_logs_clear(void);
 esp_err_t door_backup_export_json(char* out_buf, size_t buf_size, size_t* out_len);

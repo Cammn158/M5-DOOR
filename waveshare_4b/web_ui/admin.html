@@ -39,8 +39,9 @@
         <button class="tab active" data-tab="t-wifi">1. Wi-Fi &amp; Mạng</button>
         <button class="tab" data-tab="t-door">2. Cửa &amp; Lịch</button>
         <button class="tab" data-tab="t-xz">3. Xiaozhi AI</button>
-        <button class="tab" data-tab="t-sec">4. Bảo mật &amp; Mặt</button>
-        <button class="tab" data-tab="t-sys">5. Hệ thống</button>
+        <button class="tab" data-tab="t-eyes">4. Mắt AI</button>
+        <button class="tab" data-tab="t-sec">5. Bảo mật &amp; Mặt</button>
+        <button class="tab" data-tab="t-sys">6. Hệ thống</button>
       </div>
 
       <!-- TAB 1: WIFI -->
@@ -113,47 +114,175 @@
       <div id="t-xz" class="pane card">
         <div class="row" style="justify-content:space-between">
           <h2>Trợ lý Xiaozhi AI</h2>
-          <a id="xz-mgr-link" class="btn btn-sec btn-sm" href="https://aclab-3.tail700392.ts.net/#/" target="_blank" rel="noopener">Mở Manager Portal</a>
+          <span id="xz-ws-state" class="badge b-info">WS: --</span>
+        </div>
+        <div class="box">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px">
+            <strong>Định danh &amp; Kích hoạt Xiaozhi</strong>
+            <button id="xz-reconnect-btn" type="button" class="btn-sec btn-sm">Làm mới / Lấy mã OTA</button>
+          </div>
+          <div class="grid">
+            <div class="kv"><small>MAC (Device-Id)</small><strong id="xz-mac">--</strong></div>
+            <div id="xz-act-box" class="kv"><small>Mã kích hoạt 6 số</small><strong id="xz-act-code">--</strong></div>
+          </div>
+          <div id="xz-act-msg" class="muted hide" style="margin-top:6px;font-size:.82rem"></div>
         </div>
         <form id="xz-form">
           <div class="grid">
-            <div><label>OTA URL</label><input id="xz-ota" maxlength="159" placeholder="https://aclab-3.tail700392.ts.net/xiaozhi/ota/"></div>
-            <div><label>WebSocket URL</label><input id="xz-ws" maxlength="159" placeholder="wss://aclab-3.tail700392.ts.net/xiaozhi/v1/"></div>
-            <div><label>Manager API URL</label><input id="xz-mgr" maxlength="159" placeholder="https://aclab-3.tail700392.ts.net"></div>
-            <div><label>Manager API Token</label><input id="xz-tok" type="password" maxlength="127" placeholder="Để trống hoặc *** để giữ nguyên"></div>
-            <div><label>Agent ID</label><input id="xz-agent" maxlength="63"></div>
             <div>
-              <label>Chọn nhanh giọng (Edge-TTS / Cloud)</label>
-              <select id="xz-voice-preset">
-                <option value="">-- Chọn giọng mẫu --</option>
-                <option value="vi-VN-HoaiMyNeural">Tiếng Việt — Hoài My (Nữ)</option>
-                <option value="vi-VN-NamMinhNeural">Tiếng Việt — Nam Minh (Nam)</option>
-                <option value="en-US-JennyNeural">English — Jenny (Female)</option>
-                <option value="en-US-GuyNeural">English — Guy (Male)</option>
-                <option value="zh-CN-XiaoxiaoNeural">中文 — Xiaoxiao (女)</option>
-                <option value="zh-CN-YunxiNeural">中文 — Yunxi (男)</option>
-              </select>
+              <label>OTA URL</label>
+              <input id="xz-ota" maxlength="159" placeholder="https://aclab-3.tail700392.ts.net/xiaozhi/ota/">
+              <div class="row" style="gap:6px;margin-top:6px">
+                <button type="button" class="btn-sec btn-sm xz-ota-pick" data-ota="https://api.tenclass.net/xiaozhi/ota/">Xiaozhi Official</button>
+                <button type="button" class="btn-sec btn-sm xz-ota-pick" data-ota="https://aclab-3.tail700392.ts.net/xiaozhi/ota/">Self-host</button>
+              </div>
             </div>
-            <div><label>Voice ID (tùy chỉnh / Edge-TTS)</label><input id="xz-voice" maxlength="63" placeholder="vi-VN-HoaiMyNeural"></div>
+            <div><label>WebSocket URL</label><input id="xz-ws" maxlength="159" placeholder="wss://aclab-3.tail700392.ts.net/xiaozhi/v1/"></div>
             <div><label>Âm lượng loa (0–100)</label><input id="xz-vol" type="number" min="0" max="100"></div>
             <div><label>Độ sáng LCD (0–100)</label><input id="xz-bri" type="number" min="0" max="100"></div>
             <div><label>Nghe tiếp sau trả lời (giây, 0–30)</label><input id="xz-followup" type="number" min="0" max="30" value="8"></div>
           </div>
           <div class="row" style="margin:8px 0;gap:16px">
-            <label class="chk"><input id="xz-ww" type="checkbox" checked> Bật Wake Word (Hi ESP / Nǐ hǎo Xiǎozhì)</label>
+            <label class="chk"><input id="xz-ww" type="checkbox" checked> Bật Wake Word (Gọi rảnh tay)</label>
             <label class="chk"><input id="xz-aec" type="checkbox" checked> Khử tiếng vọng AEC (ngắt lời AI)</label>
           </div>
-          <label>System Prompt (Vai trò trợ lý)</label>
-          <textarea id="xz-prompt" rows="3" maxlength="511"></textarea>
-          <div class="row" style="margin-top:12px">
+          <div class="box">
+            <div class="row" style="justify-content:space-between;margin-bottom:6px">
+              <strong>Tùy chỉnh Từ khóa gọi AI (Wake Word)</strong>
+              <span id="xz-wactive" class="badge b-info">Đang dùng: --</span>
+            </div>
+            <div class="grid">
+              <div>
+                <label>Chế độ nhận diện</label>
+                <select id="xz-wmode">
+                  <option value="0">0 — WakeNet9 (Nhạy, ít báo giả)</option>
+                  <option value="1">1 — MultiNet7 (Tự gõ từ khóa không cần code lại)</option>
+                </select>
+              </div>
+              <div id="xz-wmodel-wrap">
+                <label>Model WakeNet9 có sẵn</label>
+                <select id="xz-wmodel">
+                  <option value="wn9_hiesp">wn9_hiesp — "Hi ESP"</option>
+                  <option value="wn9_nihaoxiaozhi_tts">wn9_nihaoxiaozhi_tts — "Nǐ hǎo Xiǎozhì"</option>
+                  <option value="wn9_jarvis_tts">wn9_jarvis_tts — "Jarvis"</option>
+                </select>
+              </div>
+              <div id="xz-wphrase-wrap" class="hide">
+                <label>Từ khóa tiếng Anh tùy chọn (MultiNet7)</label>
+                <input id="xz-wphrase" maxlength="47" placeholder="hey lab">
+                <small class="muted">Chỉ dùng chữ cái tiếng Anh &amp; khoảng trắng (VD: <code>hey lab</code>, <code>ac lab</code>, <code>hello robot</code>)</small>
+              </div>
+              <div>
+                <div class="rng-row"><span>Độ nhạy nhận diện (1–100)</span><b id="xz-wsens-v">60</b></div>
+                <input id="xz-wsens" type="range" min="1" max="100" value="60">
+              </div>
+            </div>
+          </div>
+          <div style="margin-top:12px">
             <button type="submit">Lưu cấu hình Xiaozhi</button>
-            <button id="xz-sync-btn" type="button" class="btn-ok">Áp dụng giọng &amp; Đồng bộ Server</button>
           </div>
         </form>
         <div id="xz-msg" class="msg"></div>
       </div>
 
-      <!-- TAB 4: SECURITY, FACES & LOGS -->
+      <!-- TAB 4: AI EYES -->
+      <div id="t-eyes" class="pane card">
+        <div class="row" style="justify-content:space-between">
+          <h2>Tùy biến Mắt AI (Panel 480×480)</h2>
+          <span class="muted">Áp dụng tức thì không cần khởi động lại</span>
+        </div>
+        <div class="row" style="margin-bottom:10px" id="ey-presets">
+          <button type="button" class="btn-sec btn-sm preset-btn" data-st="0">0. Vector/Robot</button>
+          <button type="button" class="btn-sec btn-sm preset-btn" data-st="1">1. Kawaii/Anime</button>
+          <button type="button" class="btn-sec btn-sm preset-btn" data-st="2">2. Cyber Neon</button>
+          <button type="button" class="btn-sec btn-sm preset-btn" data-st="3">3. Minimal Calm</button>
+          <button type="button" class="btn-sec btn-sm preset-btn" data-st="4">4. Mecha Visor</button>
+        </div>
+        <form id="ey-form">
+          <div class="ey-top">
+            <div class="ey-cv-box">
+              <canvas id="ey-cv" width="240" height="240"></canvas>
+              <div class="row" style="gap:4px">
+                <button type="button" class="btn-sec btn-sm ey-pv" data-pv="idle">Chờ</button>
+                <button type="button" class="btn-sec btn-sm ey-pv" data-pv="listen">Nghe</button>
+                <button type="button" class="btn-sec btn-sm ey-pv" data-pv="speak">Nói</button>
+                <button type="button" class="btn-sec btn-sm ey-pv" data-pv="think">Nghĩ</button>
+              </div>
+            </div>
+            <div class="ey-cols">
+              <div><label>Màu nền</label><input id="ey-bg" type="color" value="#030712"></div>
+              <div><label>Mắt (Chờ)</label><input id="ey-idle" type="color" value="#38bdf8"></div>
+              <div><label>Mắt (Nghe)</label><input id="ey-listen" type="color" value="#22d3ee"></div>
+              <div><label>Mắt (Nói)</label><input id="ey-speak" type="color" value="#22c55e"></div>
+              <div><label>Mắt (Nghĩ)</label><input id="ey-think" type="color" value="#a78bfa"></div>
+              <div>
+                <label>Kiểu mắt</label>
+                <select id="ey-style">
+                  <option value="0">0 — Vector/Robot</option>
+                  <option value="1">1 — Kawaii/Anime</option>
+                  <option value="2">2 — Cyber Neon</option>
+                  <option value="3">3 — Minimal Calm</option>
+                  <option value="4">4 — Mecha Visor</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid">
+            <div>
+              <div class="rng-row"><span>Chiều rộng mắt (70–170)</span><b id="ey-w-v">122</b></div>
+              <input id="ey-w" type="range" min="70" max="170" value="122">
+            </div>
+            <div>
+              <div class="rng-row"><span>Chiều cao mắt (70–190)</span><b id="ey-h-v">148</b></div>
+              <input id="ey-h" type="range" min="70" max="190" value="148">
+            </div>
+            <div>
+              <div class="rng-row"><span>Bo góc (4–85)</span><b id="ey-r-v">44</b></div>
+              <input id="ey-r" type="range" min="4" max="85" value="44">
+            </div>
+            <div>
+              <div class="rng-row"><span>Khoảng cách 2 mắt (20–120)</span><b id="ey-gap-v">54</b></div>
+              <input id="ey-gap" type="range" min="20" max="120" value="54">
+            </div>
+            <div>
+              <div class="rng-row"><span>Độ phát sáng Glow (0–100)</span><b id="ey-glow-v">45</b></div>
+              <input id="ey-glow" type="range" min="0" max="100" value="45">
+            </div>
+            <div>
+              <div class="rng-row"><span>Tự quay về mắt (giây, 0=Tắt)</span><b id="ey-idle-sec-v">30s</b></div>
+              <input id="ey-idle-sec" type="range" min="0" max="120" value="30">
+            </div>
+          </div>
+
+          <div class="row" style="margin:10px 0;gap:14px">
+            <label class="chk"><input id="ey-blink" type="checkbox" checked> Chớp mắt</label>
+            <label class="chk"><input id="ey-gaze" type="checkbox" checked> Liếc mắt</label>
+            <label class="chk"><input id="ey-bar" type="checkbox" checked> Thanh trên cùng</label>
+            <label class="chk"><input id="ey-sub" type="checkbox" checked> Phụ đề / gợi ý</label>
+            <label class="chk"><input id="ey-vfx" type="checkbox" checked> Sóng âm giọng nói</label>
+          </div>
+
+          <div class="row">
+            <button type="submit" class="btn-ok">Lưu &amp; Áp dụng ngay</button>
+            <button id="ey-reset-btn" type="button" class="btn-sec">Mặc định</button>
+          </div>
+        </form>
+
+        <h3>Test biểu cảm trực tiếp trên Panel</h3>
+        <div class="row" id="ey-test-row">
+          <button type="button" class="btn-sec btn-sm ey-test" data-emo="happy">Vui</button>
+          <button type="button" class="btn-sec btn-sm ey-test" data-emo="loving">Yêu thích</button>
+          <button type="button" class="btn-sec btn-sm ey-test" data-emo="surprised">Ngạc nhiên</button>
+          <button type="button" class="btn-sec btn-sm ey-test" data-emo="sleepy">Buồn ngủ</button>
+          <button type="button" class="btn-sec btn-sm ey-test" data-emo="cool">Ngầu</button>
+          <button type="button" class="btn-sec btn-sm ey-test" data-emo="angry">Giận</button>
+          <button type="button" class="btn-sec btn-sm ey-test" data-emo="neutral">Bình thường</button>
+        </div>
+        <div id="ey-msg" class="msg"></div>
+      </div>
+
+      <!-- TAB 5: SECURITY, FACES & LOGS -->
       <div id="t-sec" class="pane card">
         <h2>Bảo mật &amp; Tài khoản</h2>
         <form id="sec-form" class="grid">
@@ -209,13 +338,13 @@
         <div id="sec-msg" class="msg"></div>
       </div>
 
-      <!-- TAB 5: SYSTEM -->
+      <!-- TAB 6: SYSTEM -->
       <div id="t-sys" class="pane card">
         <h2>Hệ thống &amp; Bảo trì</h2>
         <div class="grid" style="margin-bottom:12px">
-          <div class="kv"><small>Pin AXP192</small><strong id="sys-batt">--</strong></div>
+          <div class="kv"><small>Pin AXP2101</small><strong id="sys-batt">--</strong></div>
           <div class="kv"><small>RAM / PSRAM trống</small><strong id="sys-mem">--</strong></div>
-          <div class="kv"><small>Đồng hồ RTC BM8563</small><strong id="sys-rtc">--</strong></div>
+          <div class="kv"><small>Đồng hồ RTC PCF85063</small><strong id="sys-rtc">--</strong></div>
         </div>
 
         <h3>Đồng bộ / Chỉnh thời gian RTC</h3>

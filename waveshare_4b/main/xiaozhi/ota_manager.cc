@@ -9,11 +9,23 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_random.h"
+#include "nvs.h"
+
+#if __has_include("esp_flash.h")
+#include "esp_flash.h"
+#else
+typedef struct esp_flash_t esp_flash_t;
+extern "C" esp_err_t esp_flash_get_size(esp_flash_t* chip, uint32_t* out_size);
+#endif
 
 namespace {
 
 constexpr const char* TAG = "ota_mgr";
 constexpr const char* DEFAULT_OTA_BASE = "https://aclab-3.tail700392.ts.net";
+constexpr const char* NVS_NS_OTA = "xz_ota";
+constexpr const char* NVS_KEY_CLIENT_ID = "client_id";
+constexpr size_t UUID_STR_LEN = 36;
 constexpr size_t MAX_OTA_RESP_BYTES = 4096;
 
 struct HttpRespBuf {
@@ -63,8 +75,33 @@ void copy_json_str(const cJSON* obj, const char* key, char* dst, size_t dst_len)
     }
 }
 
+void format_fallback_uuid(char* out, size_t len) {
+    uint8_t mac[6] = {};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+        snprintf(out, len, "00000000-0000-4000-8000-%02x%02x%02x%02x%02x%02x",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    } else {
+        snprintf(out, len, "00000000-0000-4000-8000-000000000000");
+    }
+}
+
+void generate_uuid_v4(char* out, size_t len) {
+    uint8_t raw[16] = {};
+    esp_fill_random(raw, sizeof(raw));
+    raw[6] = static_cast<uint8_t>((raw[6] & 0x0F) | 0x40);
+    raw[8] = static_cast<uint8_t>((raw[8] & 0x3F) | 0x80);
+    snprintf(out, len,
+             "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             raw[0], raw[1], raw[2], raw[3],
+             raw[4], raw[5],
+             raw[6], raw[7],
+             raw[8], raw[9],
+             raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]);
+}
+
 esp_err_t perform_ota_request(const char* url,
                               const char* device_id,
+                              const char* client_id,
                               const char* body,
                               char* resp_buf,
                               size_t resp_cap,
@@ -90,7 +127,9 @@ esp_err_t perform_ota_request(const char* url,
     esp_http_client_set_header(client, "Content-Type", "application/json");
     esp_http_client_set_header(client, "Accept", "application/json");
     esp_http_client_set_header(client, "Device-Id", device_id);
-    esp_http_client_set_header(client, "Client-Id", device_id);
+    esp_http_client_set_header(client, "Client-Id", client_id);
+    esp_http_client_set_header(client, "Activation-Version", "1");
+    esp_http_client_set_header(client, "Accept-Language", "vi-VN");
     esp_http_client_set_header(client, "User-Agent", "waveshare-4b-panel/2.0.0");
     esp_http_client_set_post_field(client, body, (int)strlen(body));
 
@@ -108,11 +147,60 @@ extern "C" void ota_get_device_id(char* out_mac, size_t len) {
     }
     uint8_t mac[6] = {};
     if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
-        snprintf(out_mac, len, "00:00:00:00:00:00");
+        snprintf(out_mac, len, "02:00:00:00:00:00");
         return;
     }
+    // Use locally-administered MAC bit for Xiaozhi Device-Id so panel gets a fresh binding
+    mac[0] = static_cast<uint8_t>((mac[0] | 0x02U) & ~0x01U);
     snprintf(out_mac, len, "%02x:%02x:%02x:%02x:%02x:%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+extern "C" void ota_get_client_id(char* out_uuid, size_t len) {
+    if (out_uuid == nullptr || len == 0) {
+        return;
+    }
+
+    nvs_handle_t h = 0;
+    char buf[40] = {};
+    if (nvs_open(NVS_NS_OTA, NVS_READONLY, &h) == ESP_OK) {
+        size_t sz = sizeof(buf);
+        esp_err_t err = nvs_get_str(h, NVS_KEY_CLIENT_ID, buf, &sz);
+        nvs_close(h);
+        if (err == ESP_OK && strlen(buf) == UUID_STR_LEN) {
+            snprintf(out_uuid, len, "%s", buf);
+            return;
+        }
+    }
+
+    if (nvs_open(NVS_NS_OTA, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGW(TAG, "NVS open '%s' failed; using fallback Client-Id", NVS_NS_OTA);
+        format_fallback_uuid(out_uuid, len);
+        return;
+    }
+
+    size_t sz = sizeof(buf);
+    if (nvs_get_str(h, NVS_KEY_CLIENT_ID, buf, &sz) == ESP_OK && strlen(buf) == UUID_STR_LEN) {
+        nvs_close(h);
+        snprintf(out_uuid, len, "%s", buf);
+        return;
+    }
+
+    generate_uuid_v4(buf, sizeof(buf));
+    esp_err_t werr = nvs_set_str(h, NVS_KEY_CLIENT_ID, buf);
+    if (werr == ESP_OK) {
+        werr = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (werr != ESP_OK) {
+        ESP_LOGW(TAG, "NVS save '%s' failed (%s); using fallback Client-Id",
+                 NVS_KEY_CLIENT_ID, esp_err_to_name(werr));
+        format_fallback_uuid(out_uuid, len);
+        return;
+    }
+
+    ESP_LOGI(TAG, "Generated and persisted Client-Id: %s", buf);
+    snprintf(out_uuid, len, "%s", buf);
 }
 
 extern "C" esp_err_t ota_parse_response_json(const char* json_str, XiaozhiOtaInfo* out_info) {
@@ -143,7 +231,13 @@ extern "C" esp_err_t ota_parse_response_json(const char* json_str, XiaozhiOtaInf
 
     const cJSON* act = cJSON_GetObjectItemCaseSensitive(root, "activation");
     if (cJSON_IsObject(act)) {
-        copy_json_str(act, "code", out_info->activation_code, sizeof(out_info->activation_code));
+        const cJSON* code = cJSON_GetObjectItemCaseSensitive(act, "code");
+        if (cJSON_IsString(code) && code->valuestring != nullptr) {
+            snprintf(out_info->activation_code, sizeof(out_info->activation_code), "%s", code->valuestring);
+        } else if (cJSON_IsNumber(code)) {
+            snprintf(out_info->activation_code, sizeof(out_info->activation_code), "%lld",
+                     (long long)code->valuedouble);
+        }
         copy_json_str(act, "message", out_info->activation_message, sizeof(out_info->activation_message));
         out_info->has_activation = (out_info->activation_code[0] != '\0');
     }
@@ -164,10 +258,12 @@ extern "C" esp_err_t ota_parse_response_json(const char* json_str, XiaozhiOtaInf
 
 extern "C" esp_err_t ota_fetch_metadata(const char* ota_url,
                                         const char* device_id,
+                                        const char* client_id,
                                         XiaozhiOtaInfo* out_info) {
     if (out_info == nullptr) {
         return ESP_ERR_INVALID_ARG;
     }
+    memset(out_info, 0, sizeof(*out_info));
 
     char mac_buf[24] = {};
     if (device_id == nullptr || device_id[0] == '\0') {
@@ -175,7 +271,24 @@ extern "C" esp_err_t ota_fetch_metadata(const char* ota_url,
         device_id = mac_buf;
     }
 
+    char uuid_buf[40] = {};
+    if (client_id == nullptr || client_id[0] == '\0') {
+        ota_get_client_id(uuid_buf, sizeof(uuid_buf));
+        client_id = uuid_buf;
+    }
+
+    uint32_t flash_size = 0;
+    if (esp_flash_get_size(nullptr, &flash_size) != ESP_OK) {
+        flash_size = 0;
+    }
+
     cJSON* req = cJSON_CreateObject();
+    cJSON_AddNumberToObject(req, "version", 2);
+    cJSON_AddStringToObject(req, "language", "vi-VN");
+    cJSON_AddNumberToObject(req, "flash_size", flash_size);
+    cJSON_AddStringToObject(req, "chip_model_name", "esp32s3");
+    cJSON_AddStringToObject(req, "mac_address", device_id);
+    cJSON_AddStringToObject(req, "uuid", client_id);
     cJSON* app = cJSON_CreateObject();
     cJSON_AddStringToObject(app, "name", "door_waveshare_4b");
     cJSON_AddStringToObject(app, "version", "2.0.0");
@@ -203,11 +316,11 @@ extern "C" esp_err_t ota_fetch_metadata(const char* ota_url,
         char url_buf[224] = {};
         build_ota_candidate_url(ota_url, suffixes[i], url_buf, sizeof(url_buf));
         int status = 0;
-        esp_err_t err = perform_ota_request(url_buf, device_id, body, resp_buf, MAX_OTA_RESP_BYTES, &status);
+        esp_err_t err = perform_ota_request(url_buf, device_id, client_id, body, resp_buf, MAX_OTA_RESP_BYTES, &status);
         if (err == ESP_OK && status >= 200 && status < 300) {
             final_err = ota_parse_response_json(resp_buf, out_info);
-            ESP_LOGI(TAG, "OTA fetch %s -> HTTP %d, ws=%d",
-                     url_buf, status, out_info->has_websocket ? 1 : 0);
+            ESP_LOGI(TAG, "OTA fetch %s -> HTTP %d, ws=%d, act=%d",
+                     url_buf, status, out_info->has_websocket ? 1 : 0, out_info->has_activation ? 1 : 0);
             break;
         }
         ESP_LOGW(TAG, "OTA attempt %s failed (err=%d, status=%d)", url_buf, (int)err, status);

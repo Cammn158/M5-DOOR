@@ -26,10 +26,6 @@ constexpr ToolMeta kTools[] = {
         "lab.ring_doorbell",
         "Alert lab staff inside by ringing the doorbell chime and showing a visitor message on the desk panel.",
     },
-    {
-        "lab.set_voice",
-        "Change the assistant TTS voice on the Xiaozhi server (e.g. vi-VN-HoaiMyNeural, vi-VN-NamMinhNeural, en-US-JennyNeural).",
-    },
 };
 
 constexpr size_t kToolCount = sizeof(kTools) / sizeof(kTools[0]);
@@ -97,14 +93,6 @@ cJSON* build_tools_list_result(const cJSON* id_item) {
             cJSON_AddStringToObject(msg_prop, "type", "string");
             cJSON_AddStringToObject(msg_prop, "description", "Optional short visitor note");
             cJSON_AddItemToObject(props, "message", msg_prop);
-        } else if (std::strcmp(kTools[i].name, "lab.set_voice") == 0) {
-            cJSON* vp = cJSON_CreateObject();
-            cJSON_AddStringToObject(vp, "type", "string");
-            cJSON_AddStringToObject(vp, "description", "Target TTS voice_id (e.g. vi-VN-HoaiMyNeural or vi-VN-NamMinhNeural)");
-            cJSON_AddItemToObject(props, "voice_id", vp);
-            cJSON* req = cJSON_CreateArray();
-            cJSON_AddItemToArray(req, cJSON_CreateString("voice_id"));
-            cJSON_AddItemToObject(schema, "required", req);
         }
 
         cJSON_AddItemToObject(schema, "properties", props);
@@ -195,21 +183,6 @@ cJSON* handle_tool_call(const cJSON* id_item, const cJSON* params) {
         return make_tool_text_result(id_item,
                                      err == ESP_OK ? "{\"ok\":true,\"status\":\"doorbell_rung\"}"
                                                    : "{\"ok\":false,\"status\":\"cooldown_active\"}",
-                                     err != ESP_OK);
-    }
-
-    if (std::strcmp(name, "lab.set_voice") == 0) {
-        if (!g_cbs.set_voice) return make_tool_text_result(id_item, "{\"ok\":false,\"error\":\"unavailable\"}", true);
-        const char* vid = nullptr;
-        if (cJSON_IsObject(args)) {
-            const cJSON* vi = cJSON_GetObjectItemCaseSensitive(args, "voice_id");
-            if (cJSON_IsString(vi) && vi->valuestring && vi->valuestring[0]) vid = vi->valuestring;
-        }
-        if (!vid) return make_tool_text_result(id_item, "{\"ok\":false,\"error\":\"missing_voice_id\"}", true);
-        esp_err_t err = g_cbs.set_voice(vid);
-        return make_tool_text_result(id_item,
-                                     err == ESP_OK ? "{\"ok\":true,\"status\":\"voice_updated\"}"
-                                                   : "{\"ok\":false,\"error\":\"sync_failed\"}",
                                      err != ESP_OK);
     }
 

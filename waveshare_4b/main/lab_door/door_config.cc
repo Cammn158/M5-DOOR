@@ -35,7 +35,7 @@ constexpr const char* NVS_NS_CFG = "door_cfg";
 constexpr const char* NVS_KEY_CFG = "cfg_v1";
 constexpr const char* NVS_KEY_LATCH = "latch_v1";
 constexpr uint32_t DOOR_CFG_MAGIC = 0x444F4F52U;  // "DOOR"
-constexpr uint32_t DOOR_CFG_VERSION = 2;
+constexpr uint32_t DOOR_CFG_VERSION = 3;
 
 constexpr int DEFAULT_RELAY_GPIO = -1;
 constexpr uint8_t DEFAULT_RELAY_ACTIVE_LEVEL = 1;
@@ -55,6 +55,7 @@ DoorEventCallback s_event_cb = nullptr;
 
 bool s_bell_rung_once = false;
 int64_t s_last_bell_ms = 0;
+volatile bool s_quiet_mode = false;
 
 void ensure_mutex(void) {
     if (!s_cfg_mutex) {
@@ -120,6 +121,92 @@ void init_wifi_defaults(WifiConfig& wifi) {
     wifi.ap_mode = 2;  // OfflineFallback
 }
 
+constexpr const char* DEFAULT_WAKE_MODEL = "wn9_hiesp";
+constexpr const char* DEFAULT_WAKE_PHRASE = "hey lab";
+constexpr uint8_t DEFAULT_WAKE_SENSITIVITY = 60;
+
+uint16_t clamp_u16(int v, uint16_t lo, uint16_t hi) {
+    if (v < static_cast<int>(lo)) return lo;
+    if (v > static_cast<int>(hi)) return hi;
+    return static_cast<uint16_t>(v);
+}
+
+uint8_t clamp_u8(int v, uint8_t lo, uint8_t hi) {
+    if (v < static_cast<int>(lo)) return lo;
+    if (v > static_cast<int>(hi)) return hi;
+    return static_cast<uint8_t>(v);
+}
+
+void sanitize_wake_phrase(char* phrase, size_t size) {
+    if (!phrase || size == 0) return;
+    char tmp[48]{};
+    size_t out = 0;
+    bool prev_space = true;
+    for (size_t i = 0; phrase[i] != '\0' && out + 1 < sizeof(tmp) && out + 1 < size; ++i) {
+        unsigned char c = static_cast<unsigned char>(phrase[i]);
+        if (std::isalpha(c)) {
+            tmp[out++] = static_cast<char>(std::tolower(c));
+            prev_space = false;
+        } else if (c == ' ' && !prev_space) {
+            tmp[out++] = ' ';
+            prev_space = true;
+        }
+    }
+    while (out > 0 && tmp[out - 1] == ' ') {
+        --out;
+    }
+    tmp[out] = '\0';
+    if (out == 0) {
+        copy_trunc(phrase, size, DEFAULT_WAKE_PHRASE);
+    } else {
+        copy_trunc(phrase, size, tmp);
+    }
+}
+
+void sanitize_eyes_config(EyesConfig& e) {
+    if (e.style > 4) {
+        e.style = 0;
+    }
+    e.bg_color &= 0xFFFFFFU;
+    e.idle_color &= 0xFFFFFFU;
+    e.listen_color &= 0xFFFFFFU;
+    e.speak_color &= 0xFFFFFFU;
+    e.think_color &= 0xFFFFFFU;
+    e.eye_w = clamp_u16(e.eye_w, 70, 170);
+    e.eye_h = clamp_u16(e.eye_h, 70, 190);
+    e.eye_radius = clamp_u8(e.eye_radius, 4, 85);
+    e.eye_gap = clamp_u8(e.eye_gap, 20, 120);
+    e.glow_level = clamp_u8(e.glow_level, 0, 100);
+    if (e.idle_return_sec != 0) {
+        e.idle_return_sec = clamp_u16(e.idle_return_sec, 5, 120);
+    }
+}
+
+bool parse_json_color(cJSON* obj, const char* key, uint32_t* out) {
+    cJSON* item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!item || !out) return false;
+    if (cJSON_IsNumber(item)) {
+        *out = static_cast<uint32_t>(item->valuedouble) & 0xFFFFFFU;
+        return true;
+    }
+    if (cJSON_IsString(item) && item->valuestring) {
+        const char* s = item->valuestring;
+        if (s[0] == '#') {
+            ++s;
+        } else if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+            s += 2;
+        }
+        if (is_valid_hex(s, 6)) {
+            unsigned long val = 0;
+            if (std::sscanf(s, "%lx", &val) == 1) {
+                *out = static_cast<uint32_t>(val) & 0xFFFFFFU;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void init_defaults(DoorConfig& cfg) {
     std::memset(&cfg, 0, sizeof(cfg));
     init_wifi_defaults(cfg.wifi);
@@ -150,6 +237,12 @@ void init_defaults(DoorConfig& cfg) {
     cfg.xiaozhi.wake_word_enabled = true;
     cfg.xiaozhi.aec_enabled = true;
     cfg.xiaozhi.follow_up_sec = 8;
+    cfg.xiaozhi.wake_mode = 0;
+    copy_trunc(cfg.xiaozhi.wake_model, sizeof(cfg.xiaozhi.wake_model), DEFAULT_WAKE_MODEL);
+    copy_trunc(cfg.xiaozhi.wake_phrase, sizeof(cfg.xiaozhi.wake_phrase), DEFAULT_WAKE_PHRASE);
+    cfg.xiaozhi.wake_sensitivity = DEFAULT_WAKE_SENSITIVITY;
+
+    door_get_default_eyes_config(&cfg.eyes);
 
     cfg.pin_configured = false;
     cfg.pin_hash[0] = '\0';
@@ -227,6 +320,26 @@ void sanitize_loaded_cfg(DoorConfig& cfg) {
     }
     if (cfg.xiaozhi.brightness > 100) {
         cfg.xiaozhi.brightness = 100;
+    }
+    if (cfg.xiaozhi.follow_up_sec > 30) {
+        cfg.xiaozhi.follow_up_sec = 30;
+    }
+    if (cfg.xiaozhi.wake_mode > 1) {
+        cfg.xiaozhi.wake_mode = 0;
+    }
+    if (cfg.xiaozhi.wake_model[0] == '\0') {
+        copy_trunc(cfg.xiaozhi.wake_model, sizeof(cfg.xiaozhi.wake_model), DEFAULT_WAKE_MODEL);
+    }
+    sanitize_wake_phrase(cfg.xiaozhi.wake_phrase, sizeof(cfg.xiaozhi.wake_phrase));
+    if (cfg.xiaozhi.wake_sensitivity == 0) {
+        cfg.xiaozhi.wake_sensitivity = DEFAULT_WAKE_SENSITIVITY;
+    } else if (cfg.xiaozhi.wake_sensitivity > 100) {
+        cfg.xiaozhi.wake_sensitivity = 100;
+    }
+    if (cfg.eyes.eye_w == 0 || cfg.eyes.eye_h == 0) {
+        door_get_default_eyes_config(&cfg.eyes);
+    } else {
+        sanitize_eyes_config(cfg.eyes);
     }
     if (cfg.admin_user[0] == '\0' || cfg.admin_hash[0] == '\0' || cfg.admin_salt[0] == '\0') {
         copy_trunc(cfg.admin_user, sizeof(cfg.admin_user), DEFAULT_ADMIN_USER);
@@ -576,10 +689,20 @@ esp_err_t door_ring_bell(const char* source, const char* message) {
 
     const char* actor = (source && source[0] != '\0') ? source : "Visitor";
     const char* detail = (message && message[0] != '\0') ? message : "Doorbell";
-    board_audio_play_chime(ChimeType::Doorbell);
+    if (!s_quiet_mode) {
+        board_audio_play_chime(ChimeType::Doorbell);
+    }
     access_logger_log(actor, "BELL", "DOORBELL", detail);
     door_config_emit_event(DoorUiEvent::DoorbellRung, actor, detail);
     return ESP_OK;
+}
+
+void door_set_quiet_mode(bool quiet) {
+    s_quiet_mode = quiet;
+}
+
+bool door_is_quiet_mode(void) {
+    return s_quiet_mode;
 }
 
 esp_err_t door_get_wifi_config(WifiConfig* out) {
@@ -768,7 +891,107 @@ esp_err_t door_set_xiaozhi_config(const XiaozhiConfig* in) {
     if (updated.follow_up_sec > 30) {
         updated.follow_up_sec = 30;
     }
+    if (updated.wake_mode > 1) {
+        updated.wake_mode = 0;
+    }
+    if (updated.wake_model[0] == '\0') {
+        copy_trunc(updated.wake_model, sizeof(updated.wake_model), DEFAULT_WAKE_MODEL);
+    }
+    sanitize_wake_phrase(updated.wake_phrase, sizeof(updated.wake_phrase));
+    updated.wake_sensitivity = clamp_u8(updated.wake_sensitivity, 1, 100);
     s_cfg.xiaozhi = updated;
+    esp_err_t err = save_cfg_to_nvs_locked(s_cfg);
+    xSemaphoreGive(s_cfg_mutex);
+    return err;
+}
+
+void door_get_display_audio(uint8_t* out_brightness, uint8_t* out_volume) {
+    ensure_mutex();
+    if (!s_cfg_mutex) return;
+    xSemaphoreTake(s_cfg_mutex, portMAX_DELAY);
+    if (s_cfg_loaded) {
+        if (out_brightness) *out_brightness = s_cfg.xiaozhi.brightness;
+        if (out_volume) *out_volume = s_cfg.xiaozhi.volume;
+    }
+    xSemaphoreGive(s_cfg_mutex);
+}
+
+esp_err_t door_set_display_audio(int brightness, int volume) {
+    ensure_mutex();
+    if (!s_cfg_mutex) return ESP_ERR_NO_MEM;
+    xSemaphoreTake(s_cfg_mutex, portMAX_DELAY);
+    if (!s_cfg_loaded) {
+        xSemaphoreGive(s_cfg_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (brightness >= 0) {
+        s_cfg.xiaozhi.brightness = clamp_u8(brightness, 10, 100);
+    }
+    if (volume >= 0) {
+        s_cfg.xiaozhi.volume = clamp_u8(volume, 0, 100);
+    }
+    esp_err_t err = save_cfg_to_nvs_locked(s_cfg);
+    xSemaphoreGive(s_cfg_mutex);
+    return err;
+}
+
+void door_get_default_eyes_config(EyesConfig* out) {
+    if (!out) {
+        return;
+    }
+    std::memset(out, 0, sizeof(*out));
+    out->style = 0;
+    out->bg_color = 0x030712;
+    out->idle_color = 0x38BDF8;
+    out->listen_color = 0x22D3EE;
+    out->speak_color = 0x22C55E;
+    out->think_color = 0xA78BFA;
+    out->eye_w = 122;
+    out->eye_h = 148;
+    out->eye_radius = 44;
+    out->eye_gap = 54;
+    out->glow_level = 45;
+    out->blink_enabled = true;
+    out->gaze_enabled = true;
+    out->show_top_bar = true;
+    out->show_subtitle = true;
+    out->show_voice_fx = true;
+    out->idle_return_sec = 30;
+}
+
+esp_err_t door_get_eyes_config(EyesConfig* out) {
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    DoorConfig cfg{};
+    esp_err_t err = door_config_snapshot(&cfg);
+    if (err != ESP_OK) {
+        door_get_default_eyes_config(out);
+        return err;
+    }
+    *out = cfg.eyes;
+    sanitize_eyes_config(*out);
+    return ESP_OK;
+}
+
+esp_err_t door_set_eyes_config(const EyesConfig* in) {
+    if (!in) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ensure_mutex();
+    if (!s_cfg_mutex) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    EyesConfig sanitized = *in;
+    sanitize_eyes_config(sanitized);
+
+    xSemaphoreTake(s_cfg_mutex, portMAX_DELAY);
+    if (!s_cfg_loaded) {
+        xSemaphoreGive(s_cfg_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_cfg.eyes = sanitized;
     esp_err_t err = save_cfg_to_nvs_locked(s_cfg);
     xSemaphoreGive(s_cfg_mutex);
     return err;
@@ -946,6 +1169,32 @@ esp_err_t door_backup_export_json(char* out_buf, size_t buf_size, size_t* out_le
     cJSON_AddStringToObject(xz, "system_prompt", cfg.xiaozhi.system_prompt);
     cJSON_AddNumberToObject(xz, "volume", cfg.xiaozhi.volume);
     cJSON_AddNumberToObject(xz, "brightness", cfg.xiaozhi.brightness);
+    cJSON_AddBoolToObject(xz, "wake_word_enabled", cfg.xiaozhi.wake_word_enabled);
+    cJSON_AddBoolToObject(xz, "aec_enabled", cfg.xiaozhi.aec_enabled);
+    cJSON_AddNumberToObject(xz, "follow_up_sec", cfg.xiaozhi.follow_up_sec);
+    cJSON_AddNumberToObject(xz, "wake_mode", cfg.xiaozhi.wake_mode);
+    cJSON_AddStringToObject(xz, "wake_model", cfg.xiaozhi.wake_model);
+    cJSON_AddStringToObject(xz, "wake_phrase", cfg.xiaozhi.wake_phrase);
+    cJSON_AddNumberToObject(xz, "wake_sensitivity", cfg.xiaozhi.wake_sensitivity);
+
+    cJSON* eyes = cJSON_AddObjectToObject(root, "eyes");
+    cJSON_AddNumberToObject(eyes, "style", cfg.eyes.style);
+    cJSON_AddNumberToObject(eyes, "bg_color", cfg.eyes.bg_color);
+    cJSON_AddNumberToObject(eyes, "idle_color", cfg.eyes.idle_color);
+    cJSON_AddNumberToObject(eyes, "listen_color", cfg.eyes.listen_color);
+    cJSON_AddNumberToObject(eyes, "speak_color", cfg.eyes.speak_color);
+    cJSON_AddNumberToObject(eyes, "think_color", cfg.eyes.think_color);
+    cJSON_AddNumberToObject(eyes, "eye_w", cfg.eyes.eye_w);
+    cJSON_AddNumberToObject(eyes, "eye_h", cfg.eyes.eye_h);
+    cJSON_AddNumberToObject(eyes, "eye_radius", cfg.eyes.eye_radius);
+    cJSON_AddNumberToObject(eyes, "eye_gap", cfg.eyes.eye_gap);
+    cJSON_AddNumberToObject(eyes, "glow_level", cfg.eyes.glow_level);
+    cJSON_AddBoolToObject(eyes, "blink_enabled", cfg.eyes.blink_enabled);
+    cJSON_AddBoolToObject(eyes, "gaze_enabled", cfg.eyes.gaze_enabled);
+    cJSON_AddBoolToObject(eyes, "show_top_bar", cfg.eyes.show_top_bar);
+    cJSON_AddBoolToObject(eyes, "show_subtitle", cfg.eyes.show_subtitle);
+    cJSON_AddBoolToObject(eyes, "show_voice_fx", cfg.eyes.show_voice_fx);
+    cJSON_AddNumberToObject(eyes, "idle_return_sec", cfg.eyes.idle_return_sec);
 
     cJSON_AddBoolToObject(root, "pin_configured", cfg.pin_configured);
     cJSON_AddStringToObject(root, "pin_hash", "***");
@@ -1118,6 +1367,69 @@ esp_err_t door_backup_import_json(const char* json_str) {
         if (cJSON_IsNumber(br) && br->valueint >= 0 && br->valueint <= 100) {
             next.xiaozhi.brightness = static_cast<uint8_t>(br->valueint);
         }
+        cJSON* ww = cJSON_GetObjectItemCaseSensitive(xz, "wake_word_enabled");
+        if (cJSON_IsBool(ww)) {
+            next.xiaozhi.wake_word_enabled = cJSON_IsTrue(ww);
+        }
+        cJSON* aec = cJSON_GetObjectItemCaseSensitive(xz, "aec_enabled");
+        if (cJSON_IsBool(aec)) {
+            next.xiaozhi.aec_enabled = cJSON_IsTrue(aec);
+        }
+        cJSON* fu = cJSON_GetObjectItemCaseSensitive(xz, "follow_up_sec");
+        if (cJSON_IsNumber(fu)) {
+            next.xiaozhi.follow_up_sec = clamp_u8(fu->valueint, 0, 30);
+        }
+        cJSON* wm = cJSON_GetObjectItemCaseSensitive(xz, "wake_mode");
+        if (cJSON_IsNumber(wm) && (wm->valueint == 0 || wm->valueint == 1)) {
+            next.xiaozhi.wake_mode = static_cast<uint8_t>(wm->valueint);
+        }
+        copy_json_str_if_present(
+            xz, "wake_model", next.xiaozhi.wake_model, sizeof(next.xiaozhi.wake_model));
+        copy_json_str_if_present(
+            xz, "wake_phrase", next.xiaozhi.wake_phrase, sizeof(next.xiaozhi.wake_phrase));
+        sanitize_wake_phrase(next.xiaozhi.wake_phrase, sizeof(next.xiaozhi.wake_phrase));
+        cJSON* ws = cJSON_GetObjectItemCaseSensitive(xz, "wake_sensitivity");
+        if (cJSON_IsNumber(ws)) {
+            next.xiaozhi.wake_sensitivity = clamp_u8(ws->valueint, 1, 100);
+        }
+    }
+
+    cJSON* eyes = cJSON_GetObjectItemCaseSensitive(root, "eyes");
+    if (cJSON_IsObject(eyes)) {
+        cJSON* st = cJSON_GetObjectItemCaseSensitive(eyes, "style");
+        if (cJSON_IsNumber(st) && st->valueint >= 0 && st->valueint <= 4) {
+            next.eyes.style = static_cast<uint8_t>(st->valueint);
+        }
+        parse_json_color(eyes, "bg_color", &next.eyes.bg_color);
+        parse_json_color(eyes, "idle_color", &next.eyes.idle_color);
+        parse_json_color(eyes, "listen_color", &next.eyes.listen_color);
+        parse_json_color(eyes, "speak_color", &next.eyes.speak_color);
+        parse_json_color(eyes, "think_color", &next.eyes.think_color);
+        cJSON* ew = cJSON_GetObjectItemCaseSensitive(eyes, "eye_w");
+        if (cJSON_IsNumber(ew)) next.eyes.eye_w = clamp_u16(ew->valueint, 70, 170);
+        cJSON* eh = cJSON_GetObjectItemCaseSensitive(eyes, "eye_h");
+        if (cJSON_IsNumber(eh)) next.eyes.eye_h = clamp_u16(eh->valueint, 70, 190);
+        cJSON* er = cJSON_GetObjectItemCaseSensitive(eyes, "eye_radius");
+        if (cJSON_IsNumber(er)) next.eyes.eye_radius = clamp_u8(er->valueint, 4, 85);
+        cJSON* eg = cJSON_GetObjectItemCaseSensitive(eyes, "eye_gap");
+        if (cJSON_IsNumber(eg)) next.eyes.eye_gap = clamp_u8(eg->valueint, 20, 120);
+        cJSON* gl = cJSON_GetObjectItemCaseSensitive(eyes, "glow_level");
+        if (cJSON_IsNumber(gl)) next.eyes.glow_level = clamp_u8(gl->valueint, 0, 100);
+        cJSON* bl = cJSON_GetObjectItemCaseSensitive(eyes, "blink_enabled");
+        if (cJSON_IsBool(bl)) next.eyes.blink_enabled = cJSON_IsTrue(bl);
+        cJSON* gz = cJSON_GetObjectItemCaseSensitive(eyes, "gaze_enabled");
+        if (cJSON_IsBool(gz)) next.eyes.gaze_enabled = cJSON_IsTrue(gz);
+        cJSON* tb = cJSON_GetObjectItemCaseSensitive(eyes, "show_top_bar");
+        if (cJSON_IsBool(tb)) next.eyes.show_top_bar = cJSON_IsTrue(tb);
+        cJSON* sb = cJSON_GetObjectItemCaseSensitive(eyes, "show_subtitle");
+        if (cJSON_IsBool(sb)) next.eyes.show_subtitle = cJSON_IsTrue(sb);
+        cJSON* vf = cJSON_GetObjectItemCaseSensitive(eyes, "show_voice_fx");
+        if (cJSON_IsBool(vf)) next.eyes.show_voice_fx = cJSON_IsTrue(vf);
+        cJSON* ir = cJSON_GetObjectItemCaseSensitive(eyes, "idle_return_sec");
+        if (cJSON_IsNumber(ir)) {
+            next.eyes.idle_return_sec = (ir->valueint == 0) ? 0 : clamp_u16(ir->valueint, 5, 120);
+        }
+        sanitize_eyes_config(next.eyes);
     }
 
     // Secrets: ignore "***" or empty; only accept well-formed non-masked hashes/salts if both provided.

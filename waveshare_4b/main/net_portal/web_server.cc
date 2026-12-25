@@ -33,9 +33,11 @@ bool is_softap_client(httpd_req_t* req) {
     if (addr.ss_family == AF_INET) {
         auto* s4 = reinterpret_cast<struct sockaddr_in*>(&addr);
         inet_ntop(AF_INET, &s4->sin_addr, ip, sizeof(ip));
+#if CONFIG_LWIP_IPV6
     } else if (addr.ss_family == AF_INET6) {
         auto* s6 = reinterpret_cast<struct sockaddr_in6*>(&addr);
         inet_ntop(AF_INET6, &s6->sin6_addr, ip, sizeof(ip));
+#endif
     }
     return strncmp(ip, "192.168.4.", 10) == 0 ||
            strncasecmp(ip, "::ffff:192.168.4.", 17) == 0;

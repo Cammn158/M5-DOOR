@@ -95,6 +95,10 @@ extern "C" void app_main(void) {
     // 9) Register LVGL 480x480 RGB + GT911 & create Eyes + Dashboard UI
     ESP_ERROR_CHECK(board_lvgl_register());
     ESP_ERROR_CHECK(ui_lcd_init());
+    EyesConfig eyes_cfg = {};
+    if (door_get_eyes_config(&eyes_cfg) == ESP_OK) {
+        ui_lcd_set_eyes_config(&eyes_cfg);
+    }
 
     // 10) Initialize Xiaozhi Full-Duplex + ESP-SR WakeNet9/AEC & apply saved config
     ESP_ERROR_CHECK(Application::GetInstance().Init());
@@ -102,6 +106,9 @@ extern "C" void app_main(void) {
     if (door_get_xiaozhi_config(&xz_cfg) == ESP_OK) {
         board_audio_set_volume(xz_cfg.volume);
         board_lcd_set_brightness(xz_cfg.brightness);
+        xiaozhi_apply_wake_config(xz_cfg.wake_word_enabled, xz_cfg.aec_enabled,
+                                  xz_cfg.wake_mode, xz_cfg.wake_model,
+                                  xz_cfg.wake_phrase, xz_cfg.wake_sensitivity);
         if (wifi_dual_is_sta_connected()) {
             xiaozhi_apply_runtime_config(xz_cfg.ota_url, xz_cfg.ws_url, xz_cfg.volume, xz_cfg.brightness,
                                          xz_cfg.wake_word_enabled, xz_cfg.aec_enabled, xz_cfg.follow_up_sec);

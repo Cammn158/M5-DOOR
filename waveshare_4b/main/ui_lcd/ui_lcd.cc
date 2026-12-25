@@ -3,15 +3,27 @@
 #include <cstdio>
 #include <cstring>
 
+#include "application.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "lab_door/nuc_hub_client.h"
 #include "lvgl.h"
+#include "screen_clock.h"
 #include "screen_dashboard.h"
 #include "screen_door_alert.h"
 #include "screen_eyes.h"
 #include "screen_qr.h"
+#include "screen_quick_drawer.h"
+#include "ui_lcd_internal.h"
 
 namespace {
+
+enum class UiFace : uint8_t {
+    Eyes = 0,
+    Clock = 1,
+    Dashboard = 2,
+};
 
 struct PendingUiUpdates {
     bool dirty_status = false;
@@ -27,9 +39,25 @@ struct PendingUiUpdates {
     bool dirty_emotion = false;
     XiaozhiEmotion emotion = XiaozhiEmotion::Neutral;
 
+    bool dirty_eyes_cfg = false;
+    EyesConfig eyes_cfg = {};
+
+    bool dirty_test_emotion = false;
+    XiaozhiEmotion test_emotion = XiaozhiEmotion::Neutral;
+    uint32_t test_emotion_duration_ms = 4000;
+
     bool dirty_show_dash = false;
     bool dirty_show_eyes = false;
+    bool dirty_show_clock = false;
 
+    bool dirty_focus = false;
+    bool focus_active = false;
+    uint32_t focus_rem_sec = 0;
+
+    bool dirty_night = false;
+    bool night_active = false;
+
+    bool dirty_context_qr = false;
     bool dirty_qr_show = false;
     bool dirty_qr_hide = false;
     char qr_ssid[40] = {};
@@ -46,52 +74,145 @@ struct PendingUiUpdates {
 SemaphoreHandle_t g_ui_mtx = nullptr;
 PendingUiUpdates g_pending;
 lv_obj_t* g_eyes_scr = nullptr;
+lv_obj_t* g_clock_scr = nullptr;
 lv_obj_t* g_dash_scr = nullptr;
+UiFace g_cur_face = UiFace::Eyes;
 bool g_initialized = false;
 
+DoorStatus g_cached_status = {};
+bool g_has_cached_status = false;
+bool g_focus_active = false;
+uint32_t g_focus_rem_sec = 0;
+bool g_night_active = false;
+
+int64_t g_bell_edge_until_ms = 0;
+int64_t g_unlock_edge_until_ms = 0;
+int64_t g_denied_edge_until_ms = 0;
+
+int64_t now_ms() { return esp_timer_get_time() / 1000LL; }
+
+lv_obj_t* screen_for_face(UiFace face) {
+    switch (face) {
+        case UiFace::Clock:     return g_clock_scr;
+        case UiFace::Dashboard: return g_dash_scr;
+        default:                return g_eyes_scr;
+    }
+}
+
+void switch_to_face(UiFace target, lv_scr_load_anim_t anim, uint32_t anim_ms) {
+    lv_obj_t* scr = screen_for_face(target);
+    if (!scr) return;
+    screen_quick_drawer_hide();
+    screen_qr_hide();
+    g_cur_face = target;
+    if (target == UiFace::Dashboard) {
+        screen_dashboard_touch_activity();
+    }
+    if (lv_scr_act() != scr) {
+        lv_scr_load_anim(scr, anim, anim_ms, 0, false);
+    }
+}
+
+void open_context_qr_on_lvgl(void) {
+    screen_quick_drawer_hide();
+    WifiConfig wcfg = {};
+    door_get_wifi_config(&wcfg);
+    DoorStatus st = g_has_cached_status ? g_cached_status : door_get_status();
+
+    const char* ssid = wcfg.ap_ssid[0] ? wcfg.ap_ssid : DEFAULT_AP_SETUP_SSID;
+    const char* pass = wcfg.ap_pass[0] ? wcfg.ap_pass : DEFAULT_AP_SETUP_PASS;
+    char url[64] = {};
+    if (st.sta_connected && st.sta_ip[0] != '\0') {
+        std::snprintf(url, sizeof(url), "http://%s/admin", st.sta_ip);
+        if (wcfg.sta_ssid[0] != '\0') {
+            ssid = wcfg.sta_ssid;
+            pass = wcfg.sta_pass;
+        }
+    } else if (st.ap_ip[0] != '\0') {
+        std::snprintf(url, sizeof(url), "http://%s/", st.ap_ip);
+    } else {
+        std::snprintf(url, sizeof(url), "http://192.168.4.1/");
+    }
+    screen_qr_show(lv_scr_act(), ssid, pass, url);
+}
+
 void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
-    if (!g_ui_mtx || !g_eyes_scr || !g_dash_scr) return;
+    if (!g_ui_mtx || !g_eyes_scr || !g_clock_scr || !g_dash_scr) return;
 
     xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
     PendingUiUpdates snap = g_pending;
     g_pending.dirty_status = false;
     g_pending.dirty_xz = false;
     g_pending.dirty_emotion = false;
+    g_pending.dirty_eyes_cfg = false;
+    g_pending.dirty_test_emotion = false;
     g_pending.dirty_show_dash = false;
     g_pending.dirty_show_eyes = false;
+    g_pending.dirty_show_clock = false;
+    g_pending.dirty_focus = false;
+    g_pending.dirty_night = false;
+    g_pending.dirty_context_qr = false;
     g_pending.dirty_qr_show = false;
     g_pending.dirty_qr_hide = false;
     g_pending.dirty_alert = false;
     xSemaphoreGive(g_ui_mtx);
 
-    if (snap.dirty_show_dash) {
-        screen_dashboard_touch_activity();
-        lv_scr_load_anim(g_dash_scr, LV_SCR_LOAD_ANIM_FADE_IN, 160, 0, false);
+    if (snap.dirty_eyes_cfg) {
+        screen_eyes_apply_config(&snap.eyes_cfg);
+        screen_dashboard_set_idle_return_sec(snap.eyes_cfg.idle_return_sec);
     }
-    if (snap.dirty_show_eyes) {
-        screen_qr_hide();
-        lv_scr_load_anim(g_eyes_scr, LV_SCR_LOAD_ANIM_FADE_IN, 180, 0, false);
+    if (snap.dirty_focus) {
+        g_focus_active = snap.focus_active;
+        g_focus_rem_sec = snap.focus_rem_sec;
+        screen_clock_refresh_indicators();
+        screen_quick_drawer_refresh_state();
+    }
+    if (snap.dirty_night) {
+        g_night_active = snap.night_active;
+        screen_clock_refresh_indicators();
+    }
+    if (snap.dirty_show_dash) {
+        switch_to_face(UiFace::Dashboard, LV_SCR_LOAD_ANIM_FADE_IN, 140);
+    } else if (snap.dirty_show_clock) {
+        switch_to_face(UiFace::Clock, LV_SCR_LOAD_ANIM_FADE_IN, 140);
+    } else if (snap.dirty_show_eyes) {
+        switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_FADE_IN, 140);
     }
     if (snap.dirty_status) {
+        if (snap.has_status) {
+            g_cached_status = snap.status;
+            g_has_cached_status = true;
+        }
         const DoorStatus* st = snap.has_status ? &snap.status : nullptr;
         const BatteryStatus* bt = snap.has_batt ? &snap.batt : nullptr;
         screen_eyes_update_status(st, bt);
+        screen_clock_update_status(st, bt);
         screen_dashboard_update_status(st, bt);
+        screen_quick_drawer_refresh_state();
     }
     if (snap.dirty_xz) {
         screen_eyes_set_state(snap.xz_state, snap.xz_sub);
+        screen_clock_set_xiaozhi_state(snap.xz_state);
         screen_dashboard_set_xiaozhi_state(snap.xz_state, snap.xz_sub);
     }
     if (snap.dirty_emotion) {
         screen_eyes_set_emotion(snap.emotion);
     }
+    if (snap.dirty_test_emotion) {
+        switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_FADE_IN, 140);
+        screen_eyes_test_emotion(snap.test_emotion, snap.test_emotion_duration_ms);
+    }
     if (snap.dirty_qr_hide) {
         screen_qr_hide();
     }
-    if (snap.dirty_qr_show) {
+    if (snap.dirty_context_qr) {
+        open_context_qr_on_lvgl();
+    } else if (snap.dirty_qr_show) {
+        screen_quick_drawer_hide();
         screen_qr_show(lv_scr_act(), snap.qr_ssid, snap.qr_pass, snap.qr_url);
     }
     if (snap.dirty_alert) {
+        ui_lcd_notify_door_event_edge(snap.alert_evt);
         screen_eyes_on_door_event(snap.alert_evt, snap.alert_actor, snap.alert_detail);
         screen_door_alert_show(lv_scr_act(), snap.alert_evt, snap.alert_actor,
                                snap.alert_detail, snap.alert_duration_ms);
@@ -100,16 +221,168 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
 
 }  // namespace
 
+void ui_lcd_nav_next(void) {
+    uint8_t idx = (static_cast<uint8_t>(g_cur_face) + 1U) % 3U;
+    switch_to_face(static_cast<UiFace>(idx), LV_SCR_LOAD_ANIM_MOVE_LEFT, 140);
+}
+
+void ui_lcd_nav_prev(void) {
+    uint8_t idx = (static_cast<uint8_t>(g_cur_face) + 2U) % 3U;
+    switch_to_face(static_cast<UiFace>(idx), LV_SCR_LOAD_ANIM_MOVE_RIGHT, 140);
+}
+
+void ui_lcd_open_drawer(void) {
+    if (screen_quick_drawer_is_open()) return;
+    screen_qr_hide();
+    screen_quick_drawer_show(lv_scr_act());
+}
+
+void ui_lcd_trigger_context_qr(void) {
+    open_context_qr_on_lvgl();
+}
+
+bool ui_lcd_is_idle_frozen(void) {
+    if (screen_quick_drawer_is_open() || screen_quick_drawer_is_dragging()) return true;
+    if (screen_qr_is_open()) return true;
+    if (nuc_hub_intercom_is_active()) return true;
+    lv_indev_t* indev = lv_indev_get_next(nullptr);
+    while (indev) {
+        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER &&
+            indev->proc.state == LV_INDEV_STATE_PRESSED) {
+            return true;
+        }
+        indev = lv_indev_get_next(indev);
+    }
+    return false;
+}
+
+void ui_lcd_note_user_touch(void) {
+    Application::GetInstance().NotifyUserInteraction();
+    if (g_cur_face == UiFace::Dashboard) {
+        screen_dashboard_touch_activity();
+    }
+}
+
+void ui_lcd_note_manual_brightness(uint8_t percent) {
+    Application::GetInstance().NotifyManualBrightness(percent);
+}
+
+void ui_lcd_request_save_brightness(uint8_t percent) {
+    Application::GetInstance().RequestSaveBrightness(percent);
+}
+
+void ui_lcd_request_save_volume(uint8_t percent) {
+    Application::GetInstance().RequestSaveVolume(percent);
+}
+
+void ui_lcd_request_toggle_focus_30m(void) {
+    Application::GetInstance().ToggleFocusMode(1800);
+}
+
+bool ui_lcd_get_focus_state(uint32_t* out_rem_sec) {
+    if (out_rem_sec) *out_rem_sec = g_focus_rem_sec;
+    return g_focus_active;
+}
+
+bool ui_lcd_is_night_mode(void) {
+    return g_night_active;
+}
+
+const DoorStatus* ui_lcd_get_cached_status(void) {
+    return g_has_cached_status ? &g_cached_status : nullptr;
+}
+
+void ui_lcd_notify_door_event_edge(DoorUiEvent evt) {
+    int64_t t = now_ms();
+    if (evt == DoorUiEvent::DoorbellRung) {
+        g_bell_edge_until_ms = t + 6500;
+    } else if (evt == DoorUiEvent::UnlockOk || evt == DoorUiEvent::FaceMatched) {
+        g_unlock_edge_until_ms = t + 4000;
+    } else if (evt == DoorUiEvent::UnlockDenied || evt == DoorUiEvent::FaceDenied) {
+        g_denied_edge_until_ms = t + 3000;
+    }
+}
+
+void ui_lcd_compute_ambient_edge(XiaozhiState xz_state,
+                                 uint32_t listen_hex,
+                                 uint32_t think_hex,
+                                 bool* out_show,
+                                 uint32_t* out_color,
+                                 lv_opa_t* out_opa) {
+    if (!out_show || !out_color || !out_opa) return;
+    const int64_t t = now_ms();
+    *out_show = false;
+    *out_color = 0x38BDF8;
+    *out_opa = LV_OPA_COVER;
+
+    if (nuc_hub_intercom_is_active()) {
+        *out_show = true;
+        *out_color = 0xEF4444;
+        *out_opa = ((t / 400) % 2 == 0) ? LV_OPA_COVER : LV_OPA_60;
+        return;
+    }
+    if (t < g_bell_edge_until_ms) {
+        *out_show = true;
+        *out_color = 0xF59E0B;
+        *out_opa = ((t / 250) % 2 == 0) ? LV_OPA_COVER : LV_OPA_20;
+        return;
+    }
+    if (t < g_denied_edge_until_ms) {
+        *out_show = true;
+        *out_color = 0xEF4444;
+        *out_opa = LV_OPA_COVER;
+        return;
+    }
+    if (t < g_unlock_edge_until_ms || (g_has_cached_status && g_cached_status.latched_open)) {
+        *out_show = true;
+        *out_color = 0x22C55E;
+        *out_opa = LV_OPA_COVER;
+        return;
+    }
+    if (xz_state == XiaozhiState::Error) {
+        *out_show = true;
+        *out_color = 0xEF4444;
+        *out_opa = LV_OPA_80;
+        return;
+    }
+    if (xz_state == XiaozhiState::Listening) {
+        *out_show = true;
+        *out_color = listen_hex;
+        *out_opa = LV_OPA_COVER;
+        return;
+    }
+    if (xz_state == XiaozhiState::Thinking) {
+        *out_show = true;
+        *out_color = think_hex;
+        *out_opa = LV_OPA_90;
+        return;
+    }
+    if (g_focus_active) {
+        *out_show = true;
+        *out_color = 0xF59E0B;
+        *out_opa = ((t / 900) % 2 == 0) ? LV_OPA_80 : LV_OPA_40;
+        return;
+    }
+}
+
 esp_err_t ui_lcd_init(void) {
     if (g_initialized) return ESP_OK;
     g_ui_mtx = xSemaphoreCreateMutex();
     if (!g_ui_mtx) return ESP_ERR_NO_MEM;
 
     g_eyes_scr = screen_eyes_create();
+    g_clock_scr = screen_clock_create();
     g_dash_scr = screen_dashboard_create();
-    if (!g_eyes_scr || !g_dash_scr) return ESP_FAIL;
+    if (!g_eyes_scr || !g_clock_scr || !g_dash_scr) return ESP_FAIL;
 
-    // Boot directly into full-screen expressive Eyes!
+    EyesConfig init_cfg = {};
+    if (door_get_eyes_config(&init_cfg) != ESP_OK) {
+        door_get_default_eyes_config(&init_cfg);
+    }
+    screen_eyes_apply_config(&init_cfg);
+    screen_dashboard_set_idle_return_sec(init_cfg.idle_return_sec);
+
+    g_cur_face = UiFace::Eyes;
     lv_scr_load(g_eyes_scr);
     lv_timer_create(ui_sync_timer_cb, 40, nullptr);
 
@@ -149,11 +422,29 @@ void ui_lcd_set_emotion(XiaozhiEmotion emotion) {
     xSemaphoreGive(g_ui_mtx);
 }
 
+void ui_lcd_set_eyes_config(const EyesConfig* cfg) {
+    if (!g_initialized || !g_ui_mtx || !cfg) return;
+    xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
+    g_pending.eyes_cfg = *cfg;
+    g_pending.dirty_eyes_cfg = true;
+    xSemaphoreGive(g_ui_mtx);
+}
+
+void ui_lcd_test_emotion(XiaozhiEmotion emotion, uint32_t duration_ms) {
+    if (!g_initialized || !g_ui_mtx) return;
+    xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
+    g_pending.test_emotion = emotion;
+    g_pending.test_emotion_duration_ms = (duration_ms > 0) ? duration_ms : 4000;
+    g_pending.dirty_test_emotion = true;
+    xSemaphoreGive(g_ui_mtx);
+}
+
 void ui_lcd_show_dashboard(void) {
     if (!g_initialized || !g_ui_mtx) return;
     xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
     g_pending.dirty_show_dash = true;
     g_pending.dirty_show_eyes = false;
+    g_pending.dirty_show_clock = false;
     xSemaphoreGive(g_ui_mtx);
 }
 
@@ -162,6 +453,41 @@ void ui_lcd_show_eyes(void) {
     xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
     g_pending.dirty_show_eyes = true;
     g_pending.dirty_show_dash = false;
+    g_pending.dirty_show_clock = false;
+    xSemaphoreGive(g_ui_mtx);
+}
+
+void ui_lcd_show_clock(void) {
+    if (!g_initialized || !g_ui_mtx) return;
+    xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
+    g_pending.dirty_show_clock = true;
+    g_pending.dirty_show_eyes = false;
+    g_pending.dirty_show_dash = false;
+    xSemaphoreGive(g_ui_mtx);
+}
+
+void ui_lcd_set_focus_mode(bool active, uint32_t remaining_sec) {
+    if (!g_initialized || !g_ui_mtx) return;
+    xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
+    g_pending.focus_active = active;
+    g_pending.focus_rem_sec = remaining_sec;
+    g_pending.dirty_focus = true;
+    xSemaphoreGive(g_ui_mtx);
+}
+
+void ui_lcd_set_night_mode(bool active) {
+    if (!g_initialized || !g_ui_mtx) return;
+    xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
+    g_pending.night_active = active;
+    g_pending.dirty_night = true;
+    xSemaphoreGive(g_ui_mtx);
+}
+
+void ui_lcd_open_context_qr(void) {
+    if (!g_initialized || !g_ui_mtx) return;
+    xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
+    g_pending.dirty_context_qr = true;
+    g_pending.dirty_qr_hide = false;
     xSemaphoreGive(g_ui_mtx);
 }
 
@@ -181,6 +507,7 @@ void ui_lcd_hide_qr(void) {
     xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
     g_pending.dirty_qr_hide = true;
     g_pending.dirty_qr_show = false;
+    g_pending.dirty_context_qr = false;
     xSemaphoreGive(g_ui_mtx);
 }
 

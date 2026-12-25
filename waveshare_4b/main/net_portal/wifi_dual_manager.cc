@@ -239,6 +239,8 @@ void wifi_event_handler(void* /*arg*/, esp_event_base_t event_base, int32_t even
     if (event_base == WIFI_EVENT) {
         switch (event_id) {
             case WIFI_EVENT_STA_START:
+                esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+                esp_wifi_set_max_tx_power(80);
                 if (s_cfg.sta_enabled && s_cfg.sta_ssid[0] != '\0') {
                     esp_wifi_connect();
                 }
@@ -317,6 +319,8 @@ void wifi_event_handler(void* /*arg*/, esp_event_base_t event_base, int32_t even
         start_sntp_locked();
         // Always disable modem power-save in STA mode for low-latency NUC Hub & Xiaozhi audio
         esp_wifi_set_ps(WIFI_PS_NONE);
+        esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+        esp_wifi_set_max_tx_power(80);
 
         if ((s_cfg.ap_mode == 1 || s_cfg.ap_mode == 2) && s_ap_active) {
             ESP_LOGI(TAG, "ap_mode=%u and STA connected -> disabling SoftAP", s_cfg.ap_mode);
@@ -400,6 +404,8 @@ esp_err_t wifi_dual_init(const WifiConfig* cfg) {
     if (err != ESP_OK) {
         return err;
     }
+    esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+    esp_wifi_set_max_tx_power(80);
 
     s_initialized = true;
     return ESP_OK;

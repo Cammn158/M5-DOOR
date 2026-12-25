@@ -241,76 +241,335 @@
   });
 
   // Tab 3: Xiaozhi
+  function syncWakeModeUi() {
+    const isMn = $("xz-wmode").value === "1";
+    $("xz-wmodel-wrap").classList.toggle("hide", isMn);
+    $("xz-wphrase-wrap").classList.toggle("hide", !isMn);
+  }
+  $("xz-wmode").addEventListener("change", syncWakeModeUi);
+  $("xz-wsens").addEventListener("input", () => { $("xz-wsens-v").textContent = $("xz-wsens").value; });
+  document.querySelectorAll(".xz-ota-pick").forEach((b) => {
+    b.addEventListener("click", () => { $("xz-ota").value = b.dataset.ota; });
+  });
+
   async function loadXiaozhi() {
     const x = await api("/api/admin/xiaozhi");
     $("xz-ota").value = x.ota_url || "";
     $("xz-ws").value = x.ws_url || "";
-    $("xz-mgr").value = x.manager_url || "https://aclab-3.tail700392.ts.net";
-    $("xz-tok").value = x.manager_token || "";
-    $("xz-agent").value = x.agent_id || "";
-    $("xz-voice").value = x.voice_id || "";
-    if ($("xz-voice-preset")) $("xz-voice-preset").value = x.voice_id || "";
-    $("xz-prompt").value = x.system_prompt || "";
     $("xz-vol").value = x.volume ?? 80;
     $("xz-bri").value = x.brightness ?? 90;
     if ($("xz-ww")) $("xz-ww").checked = x.wake_word_enabled !== false;
     if ($("xz-aec")) $("xz-aec").checked = x.aec_enabled !== false;
     if ($("xz-followup")) $("xz-followup").value = x.follow_up_sec ?? 8;
-    if (x.manager_url) $("xz-mgr-link").href = x.manager_url.replace(/\/+$/, "") + "/#/";
-  }
-
-  if ($("xz-voice-preset")) {
-    $("xz-voice-preset").addEventListener("change", () => {
-      const v = $("xz-voice-preset").value;
-      if (v) $("xz-voice").value = v;
-    });
+    $("xz-wmode").value = String(x.wake_mode ?? 0);
+    $("xz-wmodel").value = x.wake_model || "wn9_hiesp";
+    $("xz-wphrase").value = x.wake_phrase || "hey lab";
+    $("xz-wsens").value = x.wake_sensitivity ?? 60;
+    $("xz-wsens-v").textContent = $("xz-wsens").value;
+    $("xz-wactive").textContent = "Đang dùng: " + (x.active_wake_label || "--");
+    $("xz-mac").textContent = x.device_mac || "--";
+    const code = !x.connected && x.activation_code ? x.activation_code : "";
+    const actEl = $("xz-act-code");
+    const actBox = $("xz-act-box");
+    const stEl = $("xz-ws-state");
+    if (x.connected) {
+      stEl.className = "badge b-ok";
+      stEl.textContent = "WS: Đã kết nối";
+      actEl.textContent = "Đã kích hoạt";
+      actEl.style.cssText = "";
+      actBox.style.cssText = "";
+    } else if (code) {
+      stEl.className = "badge b-warn";
+      stEl.textContent = "WS: Chờ kích hoạt";
+      actEl.textContent = code;
+      actEl.style.cssText = "color:#fde68a;font-size:1.3rem;letter-spacing:3px";
+      actBox.style.cssText = "border:1px solid var(--warn);background:#78350f";
+    } else {
+      stEl.className = "badge b-err";
+      stEl.textContent = "WS: Chưa kết nối";
+      actEl.textContent = "--";
+      actEl.style.cssText = "";
+      actBox.style.cssText = "";
+    }
+    const am = $("xz-act-msg");
+    if (!x.connected && x.activation_message) {
+      am.textContent = x.activation_message;
+      am.classList.remove("hide");
+    } else {
+      am.classList.add("hide");
+    }
+    syncWakeModeUi();
   }
 
   function readXzForm() {
     return {
       ota_url: $("xz-ota").value.trim(),
       ws_url: $("xz-ws").value.trim(),
-      manager_url: $("xz-mgr").value.trim(),
-      manager_token: $("xz-tok").value.trim(),
-      agent_id: $("xz-agent").value.trim(),
-      voice_id: $("xz-voice").value.trim(),
-      system_prompt: $("xz-prompt").value,
       volume: parseInt($("xz-vol").value, 10),
       brightness: parseInt($("xz-bri").value, 10),
       wake_word_enabled: $("xz-ww") ? $("xz-ww").checked : true,
       aec_enabled: $("xz-aec") ? $("xz-aec").checked : true,
-      follow_up_sec: $("xz-followup") ? parseInt($("xz-followup").value, 10) : 8
+      follow_up_sec: $("xz-followup") ? parseInt($("xz-followup").value, 10) : 8,
+      wake_mode: parseInt($("xz-wmode").value, 10) || 0,
+      wake_model: $("xz-wmodel").value,
+      wake_phrase: $("xz-wphrase").value.replace(/[^A-Za-z ]+/g, " ").replace(/\s+/g, " ").trim(),
+      wake_sensitivity: parseInt($("xz-wsens").value, 10) || 60
     };
   }
+
+  $("xz-reconnect-btn").addEventListener("click", async () => {
+    const btn = $("xz-reconnect-btn");
+    btn.disabled = true;
+    try {
+      await api("/api/admin/xiaozhi/reconnect", { method: "POST" });
+      msg("xz-msg", true, "Đang làm mới OTA / kết nối lại Xiaozhi...");
+      setTimeout(() => loadXiaozhi().catch(() => {}), 2000);
+    } catch (err) {
+      msg("xz-msg", false, err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   $("xz-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      await api("/api/admin/xiaozhi", {
+      const r = await api("/api/admin/xiaozhi", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(readXzForm())
       });
-      msg("xz-msg", true, "Đã lưu & áp dụng cấu hình Xiaozhi.");
+      if (r.active_wake_label) $("xz-wactive").textContent = "Đang dùng: " + r.active_wake_label;
+      msg("xz-msg", true, "Đã lưu & áp dụng cấu hình Xiaozhi + Wake Word.");
       loadXiaozhi();
     } catch (err) { msg("xz-msg", false, err.message); }
   });
 
-  $("xz-sync-btn").addEventListener("click", async () => {
+  // Tab 4: AI Eyes Customization
+  const EYE_PRESETS = [
+    { style: 0, bg_color: "#030712", idle_color: "#38bdf8", listen_color: "#22d3ee", speak_color: "#22c55e", think_color: "#a78bfa", eye_w: 122, eye_h: 148, eye_radius: 44, eye_gap: 54, glow_level: 45 },
+    { style: 1, bg_color: "#0b0618", idle_color: "#f472b6", listen_color: "#38bdf8", speak_color: "#fb7185", think_color: "#c084fc", eye_w: 126, eye_h: 158, eye_radius: 63, eye_gap: 50, glow_level: 35 },
+    { style: 2, bg_color: "#02040a", idle_color: "#00f5d4", listen_color: "#00bbf9", speak_color: "#f15bb5", think_color: "#9b5de5", eye_w: 132, eye_h: 118, eye_radius: 26, eye_gap: 48, glow_level: 85 },
+    { style: 3, bg_color: "#090d16", idle_color: "#e2e8f0", listen_color: "#7dd3fc", speak_color: "#86efac", think_color: "#cbd5e1", eye_w: 112, eye_h: 134, eye_radius: 56, eye_gap: 64, glow_level: 20 },
+    { style: 4, bg_color: "#05070d", idle_color: "#f59e0b", listen_color: "#38bdf8", speak_color: "#ef4444", think_color: "#eab308", eye_w: 150, eye_h: 88, eye_radius: 10, eye_gap: 34, glow_level: 65 }
+  ];
+  let eyPreviewMode = "idle";
+
+  function normIdleSec(v) {
+    v = parseInt(v, 10) || 0;
+    return v === 0 ? 0 : Math.max(5, Math.min(120, v));
+  }
+
+  function readEyesForm() {
+    return {
+      style: parseInt($("ey-style").value, 10) || 0,
+      bg_color: $("ey-bg").value,
+      idle_color: $("ey-idle").value,
+      listen_color: $("ey-listen").value,
+      speak_color: $("ey-speak").value,
+      think_color: $("ey-think").value,
+      eye_w: parseInt($("ey-w").value, 10),
+      eye_h: parseInt($("ey-h").value, 10),
+      eye_radius: parseInt($("ey-r").value, 10),
+      eye_gap: parseInt($("ey-gap").value, 10),
+      glow_level: parseInt($("ey-glow").value, 10),
+      blink_enabled: $("ey-blink").checked,
+      gaze_enabled: $("ey-gaze").checked,
+      show_top_bar: $("ey-bar").checked,
+      show_subtitle: $("ey-sub").checked,
+      show_voice_fx: $("ey-vfx").checked,
+      idle_return_sec: normIdleSec($("ey-idle-sec").value)
+    };
+  }
+
+  function fillEyesForm(c) {
+    $("ey-style").value = String(c.style ?? 0);
+    $("ey-bg").value = c.bg_color || "#030712";
+    $("ey-idle").value = c.idle_color || "#38bdf8";
+    $("ey-listen").value = c.listen_color || "#22d3ee";
+    $("ey-speak").value = c.speak_color || "#22c55e";
+    $("ey-think").value = c.think_color || "#a78bfa";
+    $("ey-w").value = c.eye_w ?? 122;
+    $("ey-h").value = c.eye_h ?? 148;
+    $("ey-r").value = c.eye_radius ?? 44;
+    $("ey-gap").value = c.eye_gap ?? 54;
+    $("ey-glow").value = c.glow_level ?? 45;
+    if (c.blink_enabled !== undefined) $("ey-blink").checked = !!c.blink_enabled;
+    if (c.gaze_enabled !== undefined) $("ey-gaze").checked = !!c.gaze_enabled;
+    if (c.show_top_bar !== undefined) $("ey-bar").checked = !!c.show_top_bar;
+    if (c.show_subtitle !== undefined) $("ey-sub").checked = !!c.show_subtitle;
+    if (c.show_voice_fx !== undefined) $("ey-vfx").checked = !!c.show_voice_fx;
+    if (c.idle_return_sec !== undefined) $("ey-idle-sec").value = c.idle_return_sec;
+    updateEyesPreview();
+  }
+
+  function rrPath(ctx, x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function updateEyesPreview() {
+    const c = readEyesForm();
+    $("ey-w-v").textContent = c.eye_w;
+    $("ey-h-v").textContent = c.eye_h;
+    $("ey-r-v").textContent = c.eye_radius;
+    $("ey-gap-v").textContent = c.eye_gap;
+    $("ey-glow-v").textContent = c.glow_level;
+    $("ey-idle-sec-v").textContent = c.idle_return_sec === 0 ? "Tắt" : (c.idle_return_sec + "s");
+    document.querySelectorAll(".preset-btn").forEach((b) => b.classList.toggle("active", parseInt(b.dataset.st, 10) === c.style));
+
+    const cv = $("ey-cv");
+    const ctx = cv.getContext("2d");
+    const W = 240, H = 240;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = c.bg_color;
+    ctx.fillRect(0, 0, W, H);
+
+    if (c.show_top_bar) {
+      ctx.fillStyle = "rgba(15,23,42,0.55)";
+      ctx.fillRect(0, 0, W, 22);
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "10px sans-serif";
+      ctx.fillText("12:00", 8, 14);
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillText(eyPreviewMode.toUpperCase(), W - 48, 14);
+    }
+
+    const colMap = { idle: c.idle_color, listen: c.listen_color, speak: c.speak_color, think: c.think_color };
+    const col = colMap[eyPreviewMode] || c.idle_color;
+    const w = c.eye_w * 0.5;
+    const h = c.eye_h * 0.5;
+    const gap = c.eye_gap * 0.5;
+    let r = c.eye_radius * 0.5;
+    if (c.style === 3) r = Math.min(w, h) / 2;
+    if (c.style === 4) r = Math.min(r, 8);
+    const cy = 112;
+    const xs = [120 - gap / 2 - w, 120 + gap / 2];
+
+    xs.forEach((x) => {
+      const y = cy - h / 2;
+      ctx.save();
+      ctx.shadowColor = col;
+      ctx.shadowBlur = c.glow_level * 0.24;
+      rrPath(ctx, x, y, w, h, r);
+      if (c.style === 2) {
+        ctx.fillStyle = c.bg_color;
+        ctx.fill();
+        ctx.lineWidth = 5.5;
+        ctx.strokeStyle = col;
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = col;
+        rrPath(ctx, x + w * 0.2, cy - 2.5, w * 0.6, 5, 2.5);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        if (c.style === 0) {
+          ctx.fillStyle = "rgba(255,255,255,0.85)";
+          ctx.beginPath(); ctx.ellipse(x + w * 0.3, y + h * 0.26, w * 0.14, h * 0.11, -0.3, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(x + w * 0.48, y + h * 0.42, Math.max(2, w * 0.055), 0, Math.PI * 2); ctx.fill();
+        } else if (c.style === 1) {
+          ctx.fillStyle = "#0f172a";
+          ctx.beginPath(); ctx.ellipse(x + w * 0.5, y + h * 0.54, w * 0.27, h * 0.27, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = "#fff";
+          ctx.beginPath(); ctx.arc(x + w * 0.36, y + h * 0.34, Math.max(3, w * 0.12), 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(x + w * 0.62, y + h * 0.66, Math.max(2, w * 0.06), 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = "rgba(244,114,182,0.35)";
+          rrPath(ctx, x + w * 0.15, y + h + 4, w * 0.7, 7, 3.5);
+          ctx.fill();
+        } else if (c.style === 3) {
+          ctx.fillStyle = "rgba(255,255,255,0.45)";
+          ctx.beginPath(); ctx.arc(x + w * 0.35, y + h * 0.28, Math.max(2, w * 0.09), 0, Math.PI * 2); ctx.fill();
+        } else if (c.style === 4) {
+          ctx.fillStyle = "rgba(255,255,255,0.8)";
+          rrPath(ctx, x + w * 0.12, cy - h * 0.1, w * 0.76, h * 0.2, 3);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    });
+
+    if (c.show_voice_fx) {
+      ctx.fillStyle = col;
+      ctx.globalAlpha = 0.7;
+      for (let i = -3; i <= 3; i++) {
+        const bh = 6 + (3 - Math.abs(i)) * 4;
+        rrPath(ctx, 120 + i * 10 - 2.5, 186 - bh / 2, 5, bh, 2.5);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (c.show_subtitle) {
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "10px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Sẵn sàng • Chạm để mở bảng điều khiển", 120, 224);
+      ctx.textAlign = "start";
+    }
+  }
+
+  document.querySelectorAll(".preset-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      const p = EYE_PRESETS[parseInt(b.dataset.st, 10)];
+      if (p) fillEyesForm(p);
+    });
+  });
+  document.querySelectorAll(".ey-pv").forEach((b) => {
+    b.addEventListener("click", () => { eyPreviewMode = b.dataset.pv; updateEyesPreview(); });
+  });
+  $("ey-form").querySelectorAll("input,select").forEach((el) => {
+    el.addEventListener("input", updateEyesPreview);
+    el.addEventListener("change", updateEyesPreview);
+  });
+
+  async function loadEyes() {
+    const c = await api("/api/admin/eyes");
+    fillEyesForm(c);
+  }
+
+  $("ey-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
     try {
-      const payload = readXzForm();
-      await api("/api/admin/xiaozhi", {
+      await api("/api/admin/eyes", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(readEyesForm())
       });
-      await api("/api/admin/xiaozhi/sync-agent", {
-        method: "POST",
+      msg("ey-msg", true, "Đã lưu & áp dụng giao diện Mắt AI lên Panel!");
+    } catch (err) { msg("ey-msg", false, err.message); }
+  });
+
+  $("ey-reset-btn").addEventListener("click", async () => {
+    try {
+      await api("/api/admin/eyes", {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({ reset: true })
       });
-      msg("xz-msg", true, "Đã lưu & đồng bộ Voice/Prompt lên Xiaozhi Server!");
-    } catch (err) { msg("xz-msg", false, err.message); }
+      await loadEyes();
+      msg("ey-msg", true, "Đã khôi phục Mắt AI về mặc định.");
+    } catch (err) { msg("ey-msg", false, err.message); }
+  });
+
+  document.querySelectorAll(".ey-test").forEach((b) => {
+    b.addEventListener("click", async () => {
+      try {
+        await api("/api/admin/eyes/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emotion: b.dataset.emo, duration_ms: 4000 })
+        });
+        msg("ey-msg", true, "Đang hiển thị biểu cảm \"" + b.textContent + "\" trên Panel (4s)...");
+      } catch (err) { msg("ey-msg", false, err.message); }
+    });
   });
 
   // Tab 4: Security, Faces & Logs
@@ -576,6 +835,7 @@
     await loadWifi(false).catch(() => {});
     await loadDoor().catch(() => {});
     await loadXiaozhi().catch(() => {});
+    await loadEyes().catch(() => {});
     await loadFaces().catch(() => {});
     await loadLogs().catch(() => {});
     await loadSystem().catch(() => {});

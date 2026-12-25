@@ -20,6 +20,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 #include "pcf85063_rtc.h"
@@ -48,7 +49,6 @@ static lv_disp_draw_buf_t s_lvgl_draw_buf;
 static lv_disp_drv_t s_lvgl_disp_drv;
 static lv_indev_drv_t s_lvgl_indev_drv;
 static lv_color_t* s_lvgl_buf1 = nullptr;
-static lv_color_t* s_lvgl_buf2 = nullptr;
 
 // Verified ST7701S init sequence for Waveshare ESP32-S3-Touch-LCD-4B (480x480 IPS RGB)
 static const st7701_lcd_init_cmd_t kSt7701InitCmds[] = {
@@ -143,24 +143,28 @@ esp_err_t init_st7701_rgb(void) {
     line_cfg.io_expander = s_io_exp;
 
     esp_lcd_panel_io_3wire_spi_config_t io_cfg = ST7701_PANEL_IO_3WIRE_SPI_CONFIG(line_cfg, 0);
-    ESP_ERROR_CHECK(esp_lcd_new_panel_io_3wire_spi(&io_cfg, &panel_io));
+    esp_err_t err = esp_lcd_new_panel_io_3wire_spi(&io_cfg, &panel_io);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ST7701 3-wire SPI IO init failed: %s", esp_err_to_name(err));
+        return err;
+    }
 
     esp_lcd_rgb_panel_config_t rgb_cfg = {};
     rgb_cfg.clk_src = LCD_CLK_SRC_DEFAULT;
-    rgb_cfg.timings.pclk_hz = 12 * 1000 * 1000;
+    rgb_cfg.timings.pclk_hz = 10 * 1000 * 1000;
     rgb_cfg.timings.h_res = LCD_WIDTH;
     rgb_cfg.timings.v_res = LCD_HEIGHT;
-    rgb_cfg.timings.hsync_pulse_width = 10;
+    rgb_cfg.timings.hsync_pulse_width = 8;
     rgb_cfg.timings.hsync_back_porch = 10;
     rgb_cfg.timings.hsync_front_porch = 20;
-    rgb_cfg.timings.vsync_pulse_width = 10;
-    rgb_cfg.timings.vsync_back_porch = 10;
+    rgb_cfg.timings.vsync_pulse_width = 8;
+    rgb_cfg.timings.vsync_back_porch = 20;
     rgb_cfg.timings.vsync_front_porch = 10;
     rgb_cfg.timings.flags.pclk_active_neg = false;
     rgb_cfg.data_width = 16;
     rgb_cfg.bits_per_pixel = 16;
     rgb_cfg.num_fbs = 1;
-    rgb_cfg.bounce_buffer_size_px = LCD_WIDTH * 10;
+    rgb_cfg.bounce_buffer_size_px = LCD_WIDTH * 16;
     rgb_cfg.dma_burst_size = 64;
     rgb_cfg.hsync_gpio_num = BSP_LCD_HSYNC;
     rgb_cfg.vsync_gpio_num = BSP_LCD_VSYNC;
@@ -198,10 +202,49 @@ esp_err_t init_st7701_rgb(void) {
     panel_cfg.reset_gpio_num = GPIO_NUM_NC;
     panel_cfg.vendor_config = &vendor_cfg;
 
-    ESP_ERROR_CHECK(esp_lcd_new_panel_st7701(panel_io, &panel_cfg, &s_lcd_panel));
-    ESP_ERROR_CHECK(esp_lcd_panel_init(s_lcd_panel));
-    ESP_LOGI(TAG, "ST7701 480x480 RGB LCD initialized");
+    err = esp_lcd_new_panel_st7701(panel_io, &panel_cfg, &s_lcd_panel);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_lcd_new_panel_st7701 failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = esp_lcd_panel_init(s_lcd_panel);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_lcd_panel_init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    ESP_LOGI(TAG, "ST7701 480x480 RGB LCD initialized on Core %d (bb=%dpx)",
+             xPortGetCoreID(), LCD_WIDTH * 16);
     return ESP_OK;
+}
+
+struct St7701InitCtx {
+    SemaphoreHandle_t done = nullptr;
+    esp_err_t result = ESP_FAIL;
+};
+
+void st7701_init_task(void* arg) {
+    auto* ctx = static_cast<St7701InitCtx*>(arg);
+    ctx->result = init_st7701_rgb();
+    xSemaphoreGive(ctx->done);
+    vTaskDelete(nullptr);
+}
+
+esp_err_t init_st7701_rgb_on_core1(void) {
+    St7701InitCtx ctx = {};
+    ctx.done = xSemaphoreCreateBinary();
+    if (!ctx.done) {
+        return ESP_ERR_NO_MEM;
+    }
+    BaseType_t ok = xTaskCreatePinnedToCore(
+        st7701_init_task, "lcd_init_c1", 8192, &ctx, 5, nullptr, 1);
+    if (ok != pdPASS) {
+        vSemaphoreDelete(ctx.done);
+        ESP_LOGE(TAG, "Failed to create ST7701 init task on Core 1");
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTake(ctx.done, portMAX_DELAY);
+    vSemaphoreDelete(ctx.done);
+    return ctx.result;
 }
 
 esp_err_t init_gt911_touch(void) {
@@ -290,8 +333,8 @@ esp_err_t board_hal_init(int initial_relay_gpio, uint8_t initial_relay_active_le
         board_relay_safe_init(initial_relay_gpio, initial_relay_active_level);
     }
 
-    // 5. ST7701 480x480 RGB LCD & GT911 Touch
-    ESP_ERROR_CHECK(init_st7701_rgb());
+    // 5. ST7701 480x480 RGB LCD & GT911 Touch (init on Core 1 to isolate GDMA/VSYNC ISR)
+    ESP_ERROR_CHECK(init_st7701_rgb_on_core1());
     init_gt911_touch();
     board_lcd_set_brightness(90);
 
@@ -363,17 +406,27 @@ esp_err_t board_lvgl_register(void) {
     if (s_lvgl_registered) return ESP_OK;
 
     lv_init();
-    constexpr size_t kBufPixels = LCD_WIDTH * 60;  // 60 lines = 57.6KB per buffer in PSRAM
-    s_lvgl_buf1 = static_cast<lv_color_t*>(
-        heap_caps_malloc(kBufPixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    s_lvgl_buf2 = static_cast<lv_color_t*>(
-        heap_caps_malloc(kBufPixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!s_lvgl_buf1 || !s_lvgl_buf2) {
-        ESP_LOGE(TAG, "Failed to allocate LVGL draw buffers in PSRAM");
-        return ESP_ERR_NO_MEM;
+    constexpr size_t kInternalBufPixels = LCD_WIDTH * 10;
+    constexpr size_t kPsramBufPixels = LCD_WIDTH * 40;
+    size_t buf_pixels = kInternalBufPixels;
+    const char* heap_name = "internal DMA SRAM";
+
+    s_lvgl_buf1 = static_cast<lv_color_t*>(heap_caps_malloc(
+        buf_pixels * sizeof(lv_color_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+    if (!s_lvgl_buf1) {
+        buf_pixels = kPsramBufPixels;
+        heap_name = "PSRAM";
+        s_lvgl_buf1 = static_cast<lv_color_t*>(
+            heap_caps_malloc(buf_pixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!s_lvgl_buf1) {
+            ESP_LOGE(TAG, "Failed to allocate LVGL draw buffer (%u px)",
+                     static_cast<unsigned>(buf_pixels));
+            return ESP_ERR_NO_MEM;
+        }
+        ESP_LOGW(TAG, "Internal DMA SRAM unavailable, fell back to PSRAM draw buffer");
     }
 
-    lv_disp_draw_buf_init(&s_lvgl_draw_buf, s_lvgl_buf1, s_lvgl_buf2, kBufPixels);
+    lv_disp_draw_buf_init(&s_lvgl_draw_buf, s_lvgl_buf1, nullptr, buf_pixels);
     lv_disp_drv_init(&s_lvgl_disp_drv);
     s_lvgl_disp_drv.hor_res = LCD_WIDTH;
     s_lvgl_disp_drv.ver_res = LCD_HEIGHT;
@@ -393,7 +446,10 @@ esp_err_t board_lvgl_register(void) {
     ESP_ERROR_CHECK(esp_timer_start_periodic(s_lvgl_tick_timer, 2000));
 
     s_lvgl_registered = true;
-    ESP_LOGI(TAG, "LVGL 8.4 registered for 480x480 RGB LCD + GT911 touch");
+    ESP_LOGI(TAG, "LVGL 8.4 registered (draw buf: %u px / %u B in %s)",
+             static_cast<unsigned>(buf_pixels),
+             static_cast<unsigned>(buf_pixels * sizeof(lv_color_t)),
+             heap_name);
     return ESP_OK;
 }
 

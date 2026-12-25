@@ -13,6 +13,7 @@
 #include "esp_mac.h"
 #include "esp_timer.h"
 #include "esp_websocket_client.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -32,46 +33,105 @@ namespace {
 constexpr const char* TAG = "xiaozhi_4b";
 constexpr const char* DEFAULT_WS_URL = "wss://aclab-3.tail700392.ts.net/xiaozhi/v1/";
 constexpr const char* DEFAULT_OTA_URL = "https://aclab-3.tail700392.ts.net/xiaozhi/ota/";
-constexpr size_t PCM_FRAME_SAMPLES = 960;  // 60ms @ 16kHz
+constexpr size_t PCM_FRAME_SAMPLES = 960;           // 60ms @ 16kHz
+constexpr size_t TX_PCM_RING_SAMPLES = 131072;      // ~8.2s PSRAM backup TX ring buffer (256KB)
+constexpr size_t TX_MAX_BACKLOG_FRAMES = 100;       // Keep up to 6.0s across Wi-Fi/TLS hiccups
+constexpr size_t FOLLOW_UP_PREROLL_SAMPLES = 9600;  // 600ms rolling pre-roll during follow-up
 constexpr size_t OPUS_TX_PACKET_MAX = 512;
 constexpr size_t MAX_OPUS_DECODE_SAMPLES = 1920;
 constexpr size_t WS_TEXT_RX_MAX = 8192;
 constexpr size_t WS_BIN_RX_MAX = 4096;
+constexpr int64_t OTA_CACHE_TTL_MS = 30LL * 60LL * 1000LL;
+constexpr int64_t WS_CONNECT_TIMEOUT_MS = 12000LL;
+constexpr int64_t WS_WARM_IDLE_MS = 180000LL;
+constexpr int64_t LOCAL_VAD_SILENCE_STOP_MS = 350LL;
+constexpr int64_t LOCAL_VAD_NO_SPEECH_TIMEOUT_MS = 5000LL;
+constexpr int64_t WAKE_SPEECH_SETTLE_MS = 750LL;
+constexpr int64_t TTS_GUARD_MS = 180LL;
+constexpr int16_t MIC_ENERGY_SPEECH_PEAK = 650;
+constexpr uint32_t WS_SEND_BIN_TIMEOUT_MS = 1200;
+constexpr uint32_t WS_SEND_JSON_MTX_MS = 1800;
+constexpr uint32_t WS_NETWORK_TIMEOUT_MS = 3500;
+constexpr uint8_t MAX_BOOT_OTA_RETRIES = 3;
 
 enum TaskBits : uint32_t {
-    BIT_RECONNECT   = (1U << 0),
-    BIT_WAKE_WORD   = (1U << 1),
-    BIT_TOGGLE_CHAT = (1U << 2),
-    BIT_VAD_SPEECH  = (1U << 3),
-    BIT_TTS_DONE    = (1U << 4),
+    BIT_OTA_REFRESH     = (1U << 0),
+    BIT_WAKE_WORD       = (1U << 1),
+    BIT_TOGGLE_CHAT     = (1U << 2),
+    BIT_VAD_SPEECH      = (1U << 3),
+    BIT_TTS_DONE        = (1U << 4),
+    BIT_SEND_HELLO      = (1U << 5),
+    BIT_WS_CLEANUP      = (1U << 6),
+    BIT_WS_RECOVER_TURN = (1U << 7),
+    BIT_PTT_START       = (1U << 8),
+    BIT_PTT_STOP        = (1U << 9),
 };
 
 struct ClientCtx {
     XiaozhiReadOnlyCallbacks cbs = {};
     esp_websocket_client_handle_t ws = nullptr;
     TaskHandle_t worker_task = nullptr;
+    TaskHandle_t opus_tx_task = nullptr;
     SemaphoreHandle_t tx_mtx = nullptr;
+    SemaphoreHandle_t tx_ring_mtx = nullptr;
+    SemaphoreHandle_t info_mtx = nullptr;
 
     char ota_url[160] = {};
     char ws_url[160] = {};
+    char cached_ws_url[160] = {};
+    char cached_ws_token[128] = {};
     char session_id[64] = {};
     char device_mac[24] = {};
+    char client_id[40] = {};
+    char activation_code[16] = {};
+    char activation_message[128] = {};
     char ws_headers[384] = {};
 
     std::atomic<XiaozhiState> state{XiaozhiState::Idle};
+    std::atomic<bool> ota_ready{false};
+    std::atomic<bool> activation_pending{false};
     std::atomic<bool> ws_connected{false};
+    std::atomic<bool> ws_connecting{false};
     std::atomic<bool> hello_acked{false};
     std::atomic<bool> mic_streaming{false};
+    std::atomic<bool> pre_roll_active{false};
+    std::atomic<bool> pre_roll_draining{false};
+    std::atomic<bool> follow_up_preroll{false};
+    std::atomic<bool> turn_recovering{false};
+    std::atomic<bool> tail_draining{false};
+    std::atomic<bool> wake_origin_turn{false};
+    std::atomic<bool> saw_post_wake_silence{false};
+    std::atomic<bool> mic_paused{false};
+    std::atomic<bool> focus_mode{false};
+    std::atomic<bool> ptt_manual_mode{false};
     std::atomic<bool> speaker_abort{false};
     std::atomic<bool> use_opus{false};
+    std::atomic<bool> opus_enc_reset_req{false};
+    std::atomic<bool> vad_speaking{false};
+    std::atomic<bool> heard_speech_in_turn{false};
+    std::atomic<int64_t> listen_started_ms{0};
+    std::atomic<int64_t> silence_since_ms{0};
+    std::atomic<int64_t> last_mic_energy_ms{0};
+    std::atomic<int> last_ws_http_status{0};
 
     bool wake_word_enabled = true;
     bool aec_enabled = true;
     uint8_t follow_up_sec = 8;
-    bool ota_pending_retry = false;
+    uint8_t ota_fail_count = 0;
+    bool ota_retry_scheduled = false;
+    bool pending_listen_after_hello = false;
+    bool pending_listen_manual = false;
+    bool pending_ptt_stop_after_hello = false;
+    bool open_retried_after_ota = false;
+    bool turn_recovery_used = false;
     int64_t next_ota_retry_ms = 0;
+    int64_t cached_ota_ms = 0;
+    int64_t ws_connect_started_ms = 0;
     int64_t follow_up_until_ms = 0;
+    int64_t ws_warm_until_ms = 0;
     int64_t guard_until_ms = 0;
+    int64_t thinking_since_ms = 0;
+    uint32_t tx_frames_sent = 0;
     bool initialized = false;
 
     char* ws_rx_buf = nullptr;
@@ -80,9 +140,11 @@ struct ClientCtx {
     uint8_t* ws_bin_buf = nullptr;
     size_t ws_bin_len = 0;
 
-    // Accumulate 16kHz AEC-cleaned PCM into 60ms (960-sample) Opus frames
+    int16_t* tx_ring = nullptr;
+    size_t tx_ring_head = 0;
+    size_t tx_ring_tail = 0;
+    size_t tx_ring_count = 0;
     int16_t* pcm_acc = nullptr;
-    size_t pcm_acc_len = 0;
 
 #if XIAOZHI_USE_OPUS
     OpusEncoder* opus_enc = nullptr;
@@ -96,6 +158,51 @@ ClientCtx g_ctx;
 
 int64_t now_ms() { return esp_timer_get_time() / 1000LL; }
 
+void set_activation_info(const char* code, const char* msg) {
+    if (!g_ctx.info_mtx || xSemaphoreTake(g_ctx.info_mtx, pdMS_TO_TICKS(50)) != pdTRUE) return;
+    std::snprintf(g_ctx.activation_code, sizeof(g_ctx.activation_code), "%s", code ? code : "");
+    std::snprintf(g_ctx.activation_message, sizeof(g_ctx.activation_message), "%s", msg ? msg : "");
+    xSemaphoreGive(g_ctx.info_mtx);
+}
+
+void clear_activation_info(void) {
+    if (!g_ctx.info_mtx || xSemaphoreTake(g_ctx.info_mtx, pdMS_TO_TICKS(50)) != pdTRUE) return;
+    g_ctx.activation_code[0] = '\0';
+    g_ctx.activation_message[0] = '\0';
+    xSemaphoreGive(g_ctx.info_mtx);
+}
+
+void get_activation_code_copy(char* out, size_t len) {
+    if (!out || len == 0) return;
+    out[0] = '\0';
+    if (!g_ctx.info_mtx || xSemaphoreTake(g_ctx.info_mtx, pdMS_TO_TICKS(50)) != pdTRUE) return;
+    std::snprintf(out, len, "%s", g_ctx.activation_code);
+    xSemaphoreGive(g_ctx.info_mtx);
+}
+
+void format_idle_subtitle(char* out, size_t len) {
+    if (!g_ctx.ws_connected.load() && g_ctx.activation_pending.load()) {
+        char code[16] = {};
+        get_activation_code_copy(code, sizeof(code));
+        if (code[0] != '\0') {
+            std::snprintf(out, len, "Mã AI: %s • MAC: %s", code, g_ctx.device_mac);
+            return;
+        }
+    }
+    if (g_ctx.focus_mode.load()) {
+        std::snprintf(out, len, "Chế độ Họp • Đã tắt Wake Word (giữ tay để nói)");
+        return;
+    }
+    if (!g_ctx.wake_word_enabled) {
+        std::snprintf(out, len, "Sẵn sàng • Chạm màn hình để nói");
+        return;
+    }
+    char label[48] = {};
+    wake_word_engine_get_active_label(label, sizeof(label));
+    if (!label[0]) std::snprintf(label, sizeof(label), "Hi ESP");
+    std::snprintf(out, len, "Sẵn sàng • Gọi \"%s\" hoặc chạm màn hình", label);
+}
+
 void set_state_and_notify(XiaozhiState st, const char* subtitle) {
     g_ctx.state.store(st);
     if (g_ctx.cbs.on_state_change) {
@@ -103,15 +210,117 @@ void set_state_and_notify(XiaozhiState st, const char* subtitle) {
     }
 }
 
-void send_ws_json(cJSON* obj) {
-    if (!obj || !g_ctx.ws || !esp_websocket_client_is_connected(g_ctx.ws)) return;
-    char* text = cJSON_PrintUnformatted(obj);
-    if (text) {
-        if (g_ctx.tx_mtx) xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(200));
-        esp_websocket_client_send_text(g_ctx.ws, text, static_cast<int>(std::strlen(text)), pdMS_TO_TICKS(500));
-        if (g_ctx.tx_mtx) xSemaphoreGive(g_ctx.tx_mtx);
-        cJSON_free(text);
+void tx_ring_flush(void) {
+    if (!g_ctx.tx_ring_mtx) return;
+    if (xSemaphoreTake(g_ctx.tx_ring_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        g_ctx.tx_ring_head = 0;
+        g_ctx.tx_ring_tail = 0;
+        g_ctx.tx_ring_count = 0;
+        xSemaphoreGive(g_ctx.tx_ring_mtx);
     }
+}
+
+size_t tx_ring_size(void) {
+    if (!g_ctx.tx_ring_mtx) return 0;
+    size_t n = 0;
+    if (xSemaphoreTake(g_ctx.tx_ring_mtx, pdMS_TO_TICKS(10)) == pdTRUE) {
+        n = g_ctx.tx_ring_count;
+        xSemaphoreGive(g_ctx.tx_ring_mtx);
+    }
+    return n;
+}
+
+void tx_ring_push(const int16_t* pcm, size_t samples, bool notify_tx, size_t cap_samples = TX_PCM_RING_SAMPLES) {
+    if (!g_ctx.tx_ring || !g_ctx.tx_ring_mtx || !pcm || samples == 0) return;
+    if (xSemaphoreTake(g_ctx.tx_ring_mtx, pdMS_TO_TICKS(5)) != pdTRUE) return;
+
+    const size_t limit = std::min(cap_samples, TX_PCM_RING_SAMPLES);
+    if (samples >= limit) {
+        pcm += (samples - limit);
+        samples = limit;
+        g_ctx.tx_ring_head = 0;
+        g_ctx.tx_ring_tail = 0;
+        g_ctx.tx_ring_count = 0;
+    } else if (g_ctx.tx_ring_count + samples > limit) {
+        size_t drop = (g_ctx.tx_ring_count + samples) - limit;
+        g_ctx.tx_ring_tail = (g_ctx.tx_ring_tail + drop) % TX_PCM_RING_SAMPLES;
+        g_ctx.tx_ring_count -= drop;
+    }
+
+    size_t first = std::min(samples, TX_PCM_RING_SAMPLES - g_ctx.tx_ring_head);
+    std::memcpy(g_ctx.tx_ring + g_ctx.tx_ring_head, pcm, first * sizeof(int16_t));
+    size_t rem = samples - first;
+    if (rem > 0) {
+        std::memcpy(g_ctx.tx_ring, pcm + first, rem * sizeof(int16_t));
+    }
+    g_ctx.tx_ring_head = (g_ctx.tx_ring_head + samples) % TX_PCM_RING_SAMPLES;
+    g_ctx.tx_ring_count += samples;
+
+    bool has_frame = (g_ctx.tx_ring_count >= PCM_FRAME_SAMPLES);
+    xSemaphoreGive(g_ctx.tx_ring_mtx);
+
+    if (notify_tx && has_frame && g_ctx.opus_tx_task) {
+        xTaskNotifyGive(g_ctx.opus_tx_task);
+    }
+}
+
+bool tx_ring_peek_frame(int16_t* out_frame) {
+    if (!g_ctx.tx_ring || !g_ctx.tx_ring_mtx || !out_frame) return false;
+    if (xSemaphoreTake(g_ctx.tx_ring_mtx, pdMS_TO_TICKS(20)) != pdTRUE) return false;
+
+    if (g_ctx.tx_ring_count < PCM_FRAME_SAMPLES) {
+        xSemaphoreGive(g_ctx.tx_ring_mtx);
+        return false;
+    }
+
+    if (g_ctx.pre_roll_draining.load()) {
+        if (g_ctx.tx_ring_count <= 2 * PCM_FRAME_SAMPLES || g_ctx.tx_frames_sent >= 140U) {
+            g_ctx.pre_roll_draining.store(false);
+        }
+    } else {
+        const size_t max_backlog_samples = TX_MAX_BACKLOG_FRAMES * PCM_FRAME_SAMPLES;
+        if (g_ctx.tx_ring_count > max_backlog_samples) {
+            size_t keep = max_backlog_samples;
+            size_t drop = g_ctx.tx_ring_count - keep;
+            g_ctx.tx_ring_tail = (g_ctx.tx_ring_tail + drop) % TX_PCM_RING_SAMPLES;
+            g_ctx.tx_ring_count = keep;
+        }
+    }
+
+    size_t first = std::min(PCM_FRAME_SAMPLES, TX_PCM_RING_SAMPLES - g_ctx.tx_ring_tail);
+    std::memcpy(out_frame, g_ctx.tx_ring + g_ctx.tx_ring_tail, first * sizeof(int16_t));
+    size_t rem = PCM_FRAME_SAMPLES - first;
+    if (rem > 0) {
+        std::memcpy(out_frame + first, g_ctx.tx_ring, rem * sizeof(int16_t));
+    }
+    xSemaphoreGive(g_ctx.tx_ring_mtx);
+    return true;
+}
+
+void tx_ring_consume_frame(void) {
+    if (!g_ctx.tx_ring_mtx) return;
+    if (xSemaphoreTake(g_ctx.tx_ring_mtx, pdMS_TO_TICKS(20)) == pdTRUE) {
+        size_t drop = std::min(PCM_FRAME_SAMPLES, g_ctx.tx_ring_count);
+        g_ctx.tx_ring_tail = (g_ctx.tx_ring_tail + drop) % TX_PCM_RING_SAMPLES;
+        g_ctx.tx_ring_count -= drop;
+        xSemaphoreGive(g_ctx.tx_ring_mtx);
+    }
+}
+
+int send_ws_json(cJSON* obj) {
+    if (!obj) return -1;
+    char* text = cJSON_PrintUnformatted(obj);
+    if (!text) return -1;
+    int sent = -1;
+    if (g_ctx.tx_mtx && xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(WS_SEND_JSON_MTX_MS)) == pdTRUE) {
+        if (g_ctx.ws && esp_websocket_client_is_connected(g_ctx.ws)) {
+            sent = esp_websocket_client_send_text(
+                g_ctx.ws, text, static_cast<int>(std::strlen(text)), pdMS_TO_TICKS(WS_SEND_BIN_TIMEOUT_MS));
+        }
+        xSemaphoreGive(g_ctx.tx_mtx);
+    }
+    cJSON_free(text);
+    return sent;
 }
 
 void send_hello_message(void) {
@@ -128,11 +337,17 @@ void send_hello_message(void) {
     cJSON_AddNumberToObject(audio, "channels", 1);
     cJSON_AddNumberToObject(audio, "frame_duration", 60);
     cJSON_AddItemToObject(root, "audio_params", audio);
-    send_ws_json(root);
+    int sent = send_ws_json(root);
     cJSON_Delete(root);
+    if (sent > 0) {
+        ESP_LOGI(TAG, "Sent hello message (%d B, format=%s)", sent, g_ctx.use_opus.load() ? "opus" : "pcm");
+    } else {
+        ESP_LOGW(TAG, "Failed to send hello message (sent=%d, ws_connected=%d)",
+                 sent, g_ctx.ws_connected.load() ? 1 : 0);
+    }
 }
 
-void send_listen_state(const char* state_str, const char* mode = "auto") {
+int send_listen_state(const char* state_str, const char* mode = "auto") {
     cJSON* root = cJSON_CreateObject();
     if (g_ctx.session_id[0] != '\0') {
         cJSON_AddStringToObject(root, "session_id", g_ctx.session_id);
@@ -142,8 +357,9 @@ void send_listen_state(const char* state_str, const char* mode = "auto") {
     if (std::strcmp(state_str, "start") == 0) {
         cJSON_AddStringToObject(root, "mode", mode ? mode : "auto");
     }
-    send_ws_json(root);
+    int sent = send_ws_json(root);
     cJSON_Delete(root);
+    return sent;
 }
 
 void send_abort_message(const char* reason) {
@@ -157,31 +373,147 @@ void send_abort_message(const char* reason) {
     cJSON_Delete(root);
 }
 
-void start_listening_turn(bool play_chime) {
-    if (!g_ctx.ws_connected.load()) {
-        set_state_and_notify(XiaozhiState::Idle, "Xiaozhi đang ngoại tuyến");
+bool open_audio_channel(bool allow_ota_refresh);
+void close_audio_channel(bool update_idle_ui, bool preserve_ring = false);
+
+void start_listening_turn(bool play_chime, bool from_wake_word = false, bool manual_ptt = false) {
+    if (g_ctx.mic_paused.load()) {
+        set_state_and_notify(XiaozhiState::Idle, "Mic đang bận (Intercom)");
+        return;
+    }
+    g_ctx.ws_warm_until_ms = 0;
+    const bool had_followup_preroll = g_ctx.follow_up_preroll.exchange(false) && (tx_ring_size() >= PCM_FRAME_SAMPLES);
+    if (!g_ctx.ws_connected.load() || !g_ctx.hello_acked.load()) {
+        g_ctx.pending_listen_after_hello = true;
+        g_ctx.pending_listen_manual = manual_ptt;
+        g_ctx.pending_ptt_stop_after_hello = false;
+        g_ctx.ptt_manual_mode.store(manual_ptt);
+        g_ctx.open_retried_after_ota = false;
+        if (play_chime) {
+            board_audio_play_chime(ChimeType::WakeWord);
+        }
+        if (!g_ctx.pre_roll_active.load()) {
+            if (!had_followup_preroll) {
+                tx_ring_flush();
+            }
+            g_ctx.wake_origin_turn.store(from_wake_word);
+            g_ctx.saw_post_wake_silence.store(!from_wake_word || !g_ctx.vad_speaking.load());
+            g_ctx.heard_speech_in_turn.store(had_followup_preroll || manual_ptt);
+            g_ctx.silence_since_ms.store(0);
+            g_ctx.listen_started_ms.store(now_ms());
+            g_ctx.pre_roll_active.store(true);
+            ESP_LOGI(TAG, "Pre-roll buffering started (8s PSRAM) while opening WSS (manual=%d)", manual_ptt ? 1 : 0);
+        }
+        set_state_and_notify(XiaozhiState::Idle,
+                             manual_ptt ? "Đang giữ để nói — thả ra để gửi" : "Đang nghe (kết nối AI)...");
+        if (!g_ctx.ws_connecting.load() && (!g_ctx.ws_connected.load() || g_ctx.ws == nullptr)) {
+            if (!open_audio_channel(true)) {
+                g_ctx.pending_listen_after_hello = false;
+                g_ctx.pending_listen_manual = false;
+                g_ctx.pending_ptt_stop_after_hello = false;
+                g_ctx.ptt_manual_mode.store(false);
+                g_ctx.pre_roll_active.store(false);
+                g_ctx.listen_started_ms.store(0);
+                tx_ring_flush();
+            }
+        }
         return;
     }
     if (g_ctx.state.load() == XiaozhiState::Speaking) {
         g_ctx.speaker_abort.store(true);
         board_audio_flush_playback();
         send_abort_message("barge_in");
+    } else if (g_ctx.state.load() == XiaozhiState::Listening) {
+        g_ctx.mic_streaming.store(false);
+        tx_ring_flush();
+        send_abort_message("wake_word_detected");
     }
     if (play_chime) {
         board_audio_play_chime(ChimeType::WakeWord);
     }
-    g_ctx.pcm_acc_len = 0;
+    bool preserve_preroll = g_ctx.pre_roll_active.exchange(false) || had_followup_preroll;
+    if (preserve_preroll) {
+        g_ctx.pre_roll_draining.store(true);
+        if (g_ctx.listen_started_ms.load() == 0) {
+            g_ctx.listen_started_ms.store(now_ms());
+        }
+        if (had_followup_preroll || manual_ptt || (!g_ctx.wake_origin_turn.load() && g_ctx.vad_speaking.load())) {
+            g_ctx.heard_speech_in_turn.store(true);
+            g_ctx.silence_since_ms.store(0);
+        }
+    } else {
+        tx_ring_flush();
+        g_ctx.pre_roll_draining.store(false);
+        g_ctx.wake_origin_turn.store(from_wake_word);
+        g_ctx.saw_post_wake_silence.store(!from_wake_word || !g_ctx.vad_speaking.load());
+        g_ctx.heard_speech_in_turn.store(manual_ptt);
+        g_ctx.silence_since_ms.store(0);
+        g_ctx.listen_started_ms.store(now_ms());
+        g_ctx.turn_recovery_used = false;
+    }
+    g_ctx.ptt_manual_mode.store(manual_ptt);
+    g_ctx.turn_recovering.store(false);
+    g_ctx.tail_draining.store(false);
+    g_ctx.opus_enc_reset_req.store(true);
+    g_ctx.tx_frames_sent = 0;
     g_ctx.follow_up_until_ms = 0;
-    send_listen_state("start", "auto");
+    g_ctx.thinking_since_ms = 0;
+    send_listen_state("start", manual_ptt ? "manual" : "auto");
     g_ctx.mic_streaming.store(true);
-    set_state_and_notify(XiaozhiState::Listening, "Đang nghe bạn nói...");
+    if (preserve_preroll && g_ctx.opus_tx_task) {
+        xTaskNotifyGive(g_ctx.opus_tx_task);
+    }
+    ESP_LOGI(TAG, "Listening started (session=%s, mode=%s, opus=%d, preroll=%d, queued=%u)",
+             g_ctx.session_id, manual_ptt ? "manual" : "auto",
+             g_ctx.use_opus.load() ? 1 : 0,
+             preserve_preroll ? 1 : 0, static_cast<unsigned>(tx_ring_size()));
+    set_state_and_notify(XiaozhiState::Listening,
+                         manual_ptt ? "Đang giữ để nói — thả ra để gửi" : "Đang nghe bạn nói...");
 }
 
-void stop_listening_turn(void) {
+void stop_listening_turn(bool play_earcon = true) {
     g_ctx.mic_streaming.store(false);
-    g_ctx.pcm_acc_len = 0;
-    send_listen_state("stop");
+    g_ctx.pre_roll_active.store(false);
+    g_ctx.pre_roll_draining.store(false);
+    g_ctx.follow_up_preroll.store(false);
+    g_ctx.turn_recovering.store(false);
+    g_ctx.ptt_manual_mode.store(false);
+    g_ctx.pending_listen_manual = false;
+    g_ctx.pending_ptt_stop_after_hello = false;
+
+    // Briefly drain final speech tail (up to 360ms) so the end of the sentence is not clipped
+    if (g_ctx.ws_connected.load() && tx_ring_size() >= PCM_FRAME_SAMPLES) {
+        g_ctx.tail_draining.store(true);
+        if (g_ctx.opus_tx_task) {
+            xTaskNotifyGive(g_ctx.opus_tx_task);
+        }
+        int64_t deadline = now_ms() + 360;
+        while (g_ctx.ws_connected.load() && tx_ring_size() >= PCM_FRAME_SAMPLES && now_ms() < deadline) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        g_ctx.tail_draining.store(false);
+    }
+
+    g_ctx.heard_speech_in_turn.store(false);
+    g_ctx.wake_origin_turn.store(false);
+    g_ctx.saw_post_wake_silence.store(false);
+    g_ctx.listen_started_ms.store(0);
+    g_ctx.silence_since_ms.store(0);
+    g_ctx.turn_recovery_used = false;
+    tx_ring_flush();
+
+    int sent = send_listen_state("stop");
+    if (sent <= 0 && g_ctx.ws_connected.load()) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        sent = send_listen_state("stop");
+    }
+    if (play_earcon) {
+        board_audio_play_tone(1100, 30);
+    }
+    ESP_LOGI(TAG, "Listening stopped (tx_frames=%u, stop_sent=%d)",
+             static_cast<unsigned>(g_ctx.tx_frames_sent), sent);
     if (g_ctx.state.load() == XiaozhiState::Listening) {
+        g_ctx.thinking_since_ms = now_ms();
         set_state_and_notify(XiaozhiState::Thinking, "Đang suy nghĩ...");
     }
 }
@@ -216,9 +548,20 @@ void handle_ws_text_message(const char* json_str) {
             }
         }
         g_ctx.hello_acked.store(true);
+        g_ctx.ws_connect_started_ms = 0;
+        g_ctx.open_retried_after_ota = false;
         ESP_LOGI(TAG, "Xiaozhi hello ACKed! session=%s format=%s",
                  g_ctx.session_id, g_ctx.use_opus.load() ? "opus" : "pcm");
-        set_state_and_notify(XiaozhiState::Idle, "Sẵn sàng • Gọi \"Hi ESP\" hoặc chạm màn hình");
+        if (g_ctx.pending_listen_after_hello) {
+            g_ctx.pending_listen_after_hello = false;
+            if (g_ctx.worker_task) {
+                xTaskNotify(g_ctx.worker_task, BIT_VAD_SPEECH, eSetBits);
+            }
+        } else {
+            char idle_sub[112] = {};
+            format_idle_subtitle(idle_sub, sizeof(idle_sub));
+            set_state_and_notify(XiaozhiState::Idle, idle_sub);
+        }
     } else if (std::strcmp(type, "llm") == 0) {
         const cJSON* emo = cJSON_GetObjectItemCaseSensitive(root, "emotion");
         if (cJSON_IsString(emo) && emo->valuestring && g_ctx.cbs.on_emotion_change) {
@@ -230,15 +573,20 @@ void handle_ws_text_message(const char* json_str) {
         if (std::strcmp(st_str, "start") == 0) {
             g_ctx.speaker_abort.store(false);
             g_ctx.mic_streaming.store(false);
+            g_ctx.thinking_since_ms = 0;
+            tx_ring_flush();
 #if XIAOZHI_USE_OPUS
             if (g_ctx.opus_dec) opus_decoder_ctl(g_ctx.opus_dec, OPUS_RESET_STATE);
 #endif
+            ESP_LOGI(TAG, "TTS start");
             set_state_and_notify(XiaozhiState::Speaking, "Đang trả lời...");
         } else if (std::strcmp(st_str, "sentence_start") == 0) {
             const cJSON* txt = cJSON_GetObjectItemCaseSensitive(root, "text");
             const char* sub = (cJSON_IsString(txt) && txt->valuestring) ? txt->valuestring : "Đang trả lời...";
+            ESP_LOGI(TAG, "TTS sentence: %s", sub);
             set_state_and_notify(XiaozhiState::Speaking, sub);
         } else if (std::strcmp(st_str, "stop") == 0) {
+            ESP_LOGI(TAG, "TTS stop");
             if (g_ctx.worker_task) {
                 xTaskNotify(g_ctx.worker_task, BIT_TTS_DONE, eSetBits);
             }
@@ -246,6 +594,8 @@ void handle_ws_text_message(const char* json_str) {
     } else if (std::strcmp(type, "stt") == 0) {
         const cJSON* txt = cJSON_GetObjectItemCaseSensitive(root, "text");
         if (cJSON_IsString(txt) && txt->valuestring) {
+            ESP_LOGI(TAG, "STT: %s", txt->valuestring);
+            g_ctx.thinking_since_ms = now_ms();
             set_state_and_notify(XiaozhiState::Thinking, txt->valuestring);
         }
     } else if (std::strcmp(type, "mcp") == 0) {
@@ -280,27 +630,97 @@ void ws_event_handler(void* /*args*/, esp_event_base_t /*base*/, int32_t event_i
     auto* data = static_cast<esp_websocket_event_data_t*>(event_data);
     switch (event_id) {
         case WEBSOCKET_EVENT_CONNECTED:
+            if (g_ctx.ws == nullptr) {
+                break;
+            }
+            clear_activation_info();
+            g_ctx.ws_connecting.store(false);
             g_ctx.ws_connected.store(true);
             g_ctx.hello_acked.store(false);
-            send_hello_message();
-            ESP_LOGI(TAG, "WS connected");
+            g_ctx.ws_connect_started_ms = now_ms();
+            ESP_LOGI(TAG, "WS connected (free_int=%u)",
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+            if (g_ctx.worker_task) {
+                xTaskNotify(g_ctx.worker_task, BIT_SEND_HELLO, eSetBits);
+            }
             break;
         case WEBSOCKET_EVENT_DISCONNECTED:
-        case WEBSOCKET_EVENT_CLOSED:
+        case WEBSOCKET_EVENT_CLOSED: {
+            ESP_LOGI(TAG, "WS %s (close_code=%d, free_int=%u)",
+                     (event_id == WEBSOCKET_EVENT_CLOSED) ? "closed" : "disconnected",
+                     data ? data->close_status_code : 0,
+                     static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+            bool active_listen = g_ctx.mic_streaming.load() ||
+                                 g_ctx.pre_roll_active.load() ||
+                                 g_ctx.state.load() == XiaozhiState::Listening;
+            g_ctx.ws_connecting.store(false);
             g_ctx.ws_connected.store(false);
             g_ctx.hello_acked.store(false);
             g_ctx.mic_streaming.store(false);
+            g_ctx.tail_draining.store(false);
             board_audio_flush_playback();
-            set_state_and_notify(XiaozhiState::Idle, "Mất kết nối Xiaozhi — đang thử lại...");
-            if (g_ctx.ota_url[0]) {
-                g_ctx.ota_pending_retry = true;
-                g_ctx.next_ota_retry_ms = now_ms() + 6000;
+            if (active_listen && !g_ctx.mic_paused.load()) {
+                // Keep PSRAM backup ring intact and auto-recover the speaking turn
+                g_ctx.turn_recovering.store(true);
+                if (g_ctx.worker_task) {
+                    xTaskNotify(g_ctx.worker_task, BIT_WS_RECOVER_TURN, eSetBits);
+                }
+            } else {
+                if (!g_ctx.turn_recovering.load()) {
+                    tx_ring_flush();
+                }
+                if (g_ctx.worker_task) {
+                    xTaskNotify(g_ctx.worker_task, BIT_WS_CLEANUP, eSetBits);
+                }
             }
             break;
-        case WEBSOCKET_EVENT_ERROR:
+        }
+        case WEBSOCKET_EVENT_ERROR: {
+            if (data) {
+                wifi_ap_record_t ap = {};
+                int rssi = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) ? static_cast<int>(ap.rssi) : 0;
+                if (data->error_handle.esp_ws_handshake_status_code > 0) {
+                    g_ctx.last_ws_http_status.store(data->error_handle.esp_ws_handshake_status_code);
+                }
+                if (data->error_handle.error_type == WEBSOCKET_ERROR_TYPE_TCP_TRANSPORT) {
+                    ESP_LOGE(TAG, "WS tcp error: tls=0x%x stack=0x%x http=%d sock_errno=%d rssi=%d free_int=%u",
+                             static_cast<unsigned>(data->error_handle.esp_tls_last_esp_err),
+                             static_cast<unsigned>(data->error_handle.esp_tls_stack_err),
+                             data->error_handle.esp_ws_handshake_status_code,
+                             data->error_handle.esp_transport_sock_errno,
+                             rssi,
+                             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+                } else {
+                    ESP_LOGW(TAG, "WS error: type=%d http=%d rssi=%d free_int=%u",
+                             static_cast<int>(data->error_handle.error_type),
+                             data->error_handle.esp_ws_handshake_status_code,
+                             rssi,
+                             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+                }
+            }
+            bool active_listen = g_ctx.mic_streaming.load() ||
+                                 g_ctx.pre_roll_active.load() ||
+                                 g_ctx.state.load() == XiaozhiState::Listening;
+            g_ctx.ws_connecting.store(false);
             g_ctx.ws_connected.store(false);
-            set_state_and_notify(XiaozhiState::Error, "Lỗi kết nối Xiaozhi");
+            g_ctx.hello_acked.store(false);
+            g_ctx.mic_streaming.store(false);
+            g_ctx.tail_draining.store(false);
+            if (active_listen && !g_ctx.mic_paused.load()) {
+                g_ctx.turn_recovering.store(true);
+                if (g_ctx.worker_task) {
+                    xTaskNotify(g_ctx.worker_task, BIT_WS_RECOVER_TURN, eSetBits);
+                }
+            } else {
+                if (!g_ctx.turn_recovering.load()) {
+                    tx_ring_flush();
+                }
+                if (g_ctx.worker_task) {
+                    xTaskNotify(g_ctx.worker_task, BIT_WS_CLEANUP, eSetBits);
+                }
+            }
             break;
+        }
         case WEBSOCKET_EVENT_DATA:
             if (!data) break;
             if (data->op_code == 0x01 || (data->op_code == 0x00 && !g_ctx.ws_rx_is_bin)) {
@@ -325,7 +745,6 @@ void ws_event_handler(void* /*args*/, esp_event_base_t /*base*/, int32_t event_i
                     if (data->fin) g_ctx.ws_bin_len = 0;
                     break;
                 }
-                // Decode Opus and enqueue into NON-BLOCKING PSRAM jitter ring buffer!
                 if (g_ctx.use_opus.load()) {
 #if XIAOZHI_USE_OPUS
                     const uint8_t* pkt_ptr = nullptr;
@@ -347,17 +766,18 @@ void ws_event_handler(void* /*args*/, esp_event_base_t /*base*/, int32_t event_i
                             g_ctx.ws_bin_len = 0;
                         }
                     }
-                    if (pkt_ptr && pkt_len > 0 && g_ctx.opus_dec && g_ctx.opus_rx_pcm) {
+                    if (pkt_ptr && pkt_len > 0 && g_ctx.opus_dec && g_ctx.opus_rx_pcm && !g_ctx.speaker_abort.load()) {
                         int decoded = opus_decode(g_ctx.opus_dec, pkt_ptr, static_cast<opus_int32>(pkt_len),
                                                   g_ctx.opus_rx_pcm, MAX_OPUS_DECODE_SAMPLES, 0);
-                        if (decoded > 0) {
-                            board_audio_write_pcm(g_ctx.opus_rx_pcm, static_cast<size_t>(decoded), 40);
+                        if (decoded > 0 && !g_ctx.speaker_abort.load()) {
+                            // 250ms timeout (>60ms frame) applies clean TCP backpressure instead of chopping music
+                            board_audio_write_pcm(g_ctx.opus_rx_pcm, static_cast<size_t>(decoded), 250);
                         }
                     }
 #endif
-                } else if (data->data_len >= 2) {
+                } else if (data->data_len >= 2 && !g_ctx.speaker_abort.load()) {
                     board_audio_write_pcm(reinterpret_cast<const int16_t*>(data->data_ptr),
-                                          static_cast<size_t>(data->data_len) / sizeof(int16_t), 40);
+                                          static_cast<size_t>(data->data_len) / sizeof(int16_t), 250);
                 }
             }
             break;
@@ -367,158 +787,514 @@ void ws_event_handler(void* /*args*/, esp_event_base_t /*base*/, int32_t event_i
 }
 
 void on_afe_wake_word(const char* /*word*/) {
-    if (now_ms() < g_ctx.guard_until_ms) return;
+    if (g_ctx.mic_paused.load() || g_ctx.focus_mode.load() || now_ms() < g_ctx.guard_until_ms) return;
     if (g_ctx.worker_task) {
         xTaskNotify(g_ctx.worker_task, BIT_WAKE_WORD, eSetBits);
     }
 }
 
 void on_afe_vad_change(bool speaking) {
-    if (!speaking) return;
+    g_ctx.vad_speaking.store(speaking);
+    if (g_ctx.mic_paused.load()) return;
+
     int64_t t = now_ms();
-    if (t >= g_ctx.guard_until_ms && g_ctx.follow_up_until_ms > 0 && t < g_ctx.follow_up_until_ms &&
-        g_ctx.state.load() == XiaozhiState::Idle) {
-        if (g_ctx.worker_task) {
-            xTaskNotify(g_ctx.worker_task, BIT_VAD_SPEECH, eSetBits);
+    XiaozhiState st = g_ctx.state.load();
+    bool preroll = g_ctx.pre_roll_active.load() || g_ctx.turn_recovering.load();
+    if (st == XiaozhiState::Listening || preroll || (g_ctx.follow_up_until_ms > 0 && t < g_ctx.follow_up_until_ms)) {
+        ESP_LOGI(TAG, "Local VAD: %s (state=%d, preroll=%d)",
+                 speaking ? "SPEECH" : "SILENCE", static_cast<int>(st), preroll ? 1 : 0);
+    }
+    if (speaking) {
+        if (st == XiaozhiState::Listening || preroll) {
+            g_ctx.heard_speech_in_turn.store(true);
+            g_ctx.silence_since_ms.store(0);
+        } else if (t >= g_ctx.guard_until_ms && g_ctx.follow_up_until_ms > 0 &&
+                   t < g_ctx.follow_up_until_ms && st == XiaozhiState::Idle) {
+            if (g_ctx.worker_task) {
+                xTaskNotify(g_ctx.worker_task, BIT_VAD_SPEECH, eSetBits);
+            }
+        }
+    } else {
+        if (st == XiaozhiState::Listening || preroll) {
+            if (g_ctx.wake_origin_turn.load()) {
+                g_ctx.saw_post_wake_silence.store(true);
+            }
+            if (g_ctx.heard_speech_in_turn.load() && g_ctx.silence_since_ms.load() == 0) {
+                g_ctx.silence_since_ms.store(t);
+            }
         }
     }
 }
 
 void on_afe_audio_pcm(const int16_t* pcm, size_t samples) {
-    if (!g_ctx.mic_streaming.load() || !g_ctx.ws_connected.load() || !g_ctx.ws || !g_ctx.pcm_acc) {
+    if (g_ctx.mic_paused.load() || !pcm || samples == 0) {
         return;
     }
-    size_t idx = 0;
-    while (idx < samples) {
-        size_t take = std::min(PCM_FRAME_SAMPLES - g_ctx.pcm_acc_len, samples - idx);
-        std::memcpy(g_ctx.pcm_acc + g_ctx.pcm_acc_len, pcm + idx, take * sizeof(int16_t));
-        g_ctx.pcm_acc_len += take;
-        idx += take;
 
-        if (g_ctx.pcm_acc_len == PCM_FRAME_SAMPLES) {
-            g_ctx.pcm_acc_len = 0;
-            if (!g_ctx.mic_streaming.load() || !esp_websocket_client_is_connected(g_ctx.ws)) break;
+    int16_t peak = 0;
+    for (size_t i = 0; i < samples; ++i) {
+        int32_t v = pcm[i];
+        if (v < 0) v = -v;
+        if (v > peak) peak = static_cast<int16_t>(v);
+    }
+    if (peak >= MIC_ENERGY_SPEECH_PEAK) {
+        int64_t t = now_ms();
+        g_ctx.last_mic_energy_ms.store(t);
+        if (g_ctx.state.load() == XiaozhiState::Listening ||
+            g_ctx.pre_roll_active.load() ||
+            g_ctx.turn_recovering.load()) {
+            g_ctx.silence_since_ms.store(0);
+        }
+    }
+
+    const bool active_tx = g_ctx.mic_streaming.load() && g_ctx.ws_connected.load();
+    const bool backup_rec = g_ctx.pre_roll_active.load() || g_ctx.turn_recovering.load();
+    if (active_tx || backup_rec) {
+        tx_ring_push(pcm, samples, active_tx);
+    } else if (g_ctx.follow_up_preroll.load()) {
+        // Maintain rolling 600ms PSRAM buffer so follow-up speech never loses its first syllable
+        tx_ring_push(pcm, samples, false, FOLLOW_UP_PREROLL_SAMPLES);
+    }
+}
+
+// Dedicated 32KB-stack PSRAM task for Opus encoding + WS binary TX (keeps AFE task lightweight)
+void xiaozhi_opus_tx_task(void* /*arg*/) {
+    ESP_LOGI(TAG, "Xiaozhi Opus TX task started (32KB PSRAM stack, Core 1)");
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30));
+
+        if ((!g_ctx.mic_streaming.load() && !g_ctx.tail_draining.load()) ||
+            g_ctx.mic_paused.load() || !g_ctx.ws_connected.load()) {
+            continue;
+        }
+
+#if XIAOZHI_USE_OPUS
+        if (g_ctx.opus_enc_reset_req.exchange(false) && g_ctx.opus_enc) {
+            opus_encoder_ctl(g_ctx.opus_enc, OPUS_RESET_STATE);
+        }
+#else
+        g_ctx.opus_enc_reset_req.store(false);
+#endif
+
+        while ((g_ctx.mic_streaming.load() || g_ctx.tail_draining.load()) &&
+               !g_ctx.mic_paused.load() && g_ctx.ws_connected.load() &&
+               g_ctx.pcm_acc && tx_ring_peek_frame(g_ctx.pcm_acc)) {
+            int16_t peak = 0;
+            if (g_ctx.tx_frames_sent == 0 || (g_ctx.tx_frames_sent % 25U) == 0U) {
+                for (size_t i = 0; i < PCM_FRAME_SAMPLES; ++i) {
+                    int32_t v = g_ctx.pcm_acc[i];
+                    if (v < 0) v = -v;
+                    if (v > peak) peak = static_cast<int16_t>(v);
+                }
+            }
 #if XIAOZHI_USE_OPUS
             if (g_ctx.use_opus.load() && g_ctx.opus_enc && g_ctx.opus_tx_buf) {
                 int enc_len = opus_encode(g_ctx.opus_enc, g_ctx.pcm_acc, PCM_FRAME_SAMPLES,
                                           g_ctx.opus_tx_buf, OPUS_TX_PACKET_MAX);
-                if (enc_len > 0) {
-                    if (g_ctx.tx_mtx) xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(100));
-                    esp_websocket_client_send_bin(g_ctx.ws, reinterpret_cast<const char*>(g_ctx.opus_tx_buf),
-                                                  enc_len, pdMS_TO_TICKS(120));
-                    if (g_ctx.tx_mtx) xSemaphoreGive(g_ctx.tx_mtx);
+                if (enc_len > 0 && g_ctx.tx_mtx &&
+                    xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(300)) == pdTRUE) {
+                    int sent = -1;
+                    int64_t t0 = now_ms();
+                    if (g_ctx.ws && esp_websocket_client_is_connected(g_ctx.ws)) {
+                        sent = esp_websocket_client_send_bin(
+                            g_ctx.ws, reinterpret_cast<const char*>(g_ctx.opus_tx_buf),
+                            enc_len, pdMS_TO_TICKS(WS_SEND_BIN_TIMEOUT_MS));
+                    }
+                    int64_t dt_ms = now_ms() - t0;
+                    xSemaphoreGive(g_ctx.tx_mtx);
+                    if (sent > 0) {
+                        tx_ring_consume_frame();
+                        if (dt_ms >= 250) {
+                            ESP_LOGW(TAG, "Opus TX #%u slow: %lld ms (%d B, backlog=%u)",
+                                     static_cast<unsigned>(g_ctx.tx_frames_sent),
+                                     static_cast<long long>(dt_ms), enc_len,
+                                     static_cast<unsigned>(tx_ring_size()));
+                        }
+                        if (g_ctx.tx_frames_sent == 0 || (g_ctx.tx_frames_sent % 25U) == 0U) {
+                            ESP_LOGI(TAG, "Opus TX #%u: %d B, mic_peak=%d",
+                                     static_cast<unsigned>(g_ctx.tx_frames_sent), enc_len, static_cast<int>(peak));
+                        }
+                        ++g_ctx.tx_frames_sent;
+                        if (g_ctx.pre_roll_draining.load()) {
+                            vTaskDelay(pdMS_TO_TICKS(6));
+                        }
+                    } else {
+                        ESP_LOGW(TAG, "Opus TX stalled/failed (sent=%d, dt=%lldms, backup=%u); triggering recovery",
+                                 sent, static_cast<long long>(dt_ms),
+                                 static_cast<unsigned>(tx_ring_size()));
+                        g_ctx.mic_streaming.store(false);
+                        g_ctx.pre_roll_draining.store(false);
+                        g_ctx.tail_draining.store(false);
+                        if (!g_ctx.turn_recovering.exchange(true) && g_ctx.worker_task) {
+                            xTaskNotify(g_ctx.worker_task, BIT_WS_RECOVER_TURN, eSetBits);
+                        }
+                        break;
+                    }
                 }
             } else
 #endif
             {
-                if (g_ctx.tx_mtx) xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(100));
-                esp_websocket_client_send_bin(g_ctx.ws, reinterpret_cast<const char*>(g_ctx.pcm_acc),
-                                              static_cast<int>(PCM_FRAME_SAMPLES * sizeof(int16_t)), pdMS_TO_TICKS(120));
-                if (g_ctx.tx_mtx) xSemaphoreGive(g_ctx.tx_mtx);
+                if (g_ctx.tx_mtx && xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(300)) == pdTRUE) {
+                    int sent = -1;
+                    if (g_ctx.ws && esp_websocket_client_is_connected(g_ctx.ws)) {
+                        sent = esp_websocket_client_send_bin(
+                            g_ctx.ws, reinterpret_cast<const char*>(g_ctx.pcm_acc),
+                            static_cast<int>(PCM_FRAME_SAMPLES * sizeof(int16_t)),
+                            pdMS_TO_TICKS(WS_SEND_BIN_TIMEOUT_MS));
+                    }
+                    xSemaphoreGive(g_ctx.tx_mtx);
+                    if (sent > 0) {
+                        tx_ring_consume_frame();
+                        ++g_ctx.tx_frames_sent;
+                        if (g_ctx.pre_roll_draining.load()) {
+                            vTaskDelay(pdMS_TO_TICKS(6));
+                        }
+                    } else {
+                        ESP_LOGW(TAG, "PCM TX stalled/failed (sent=%d, backup=%u); triggering recovery",
+                                 sent, static_cast<unsigned>(tx_ring_size()));
+                        g_ctx.mic_streaming.store(false);
+                        g_ctx.pre_roll_draining.store(false);
+                        g_ctx.tail_draining.store(false);
+                        if (!g_ctx.turn_recovering.exchange(true) && g_ctx.worker_task) {
+                            xTaskNotify(g_ctx.worker_task, BIT_WS_RECOVER_TURN, eSetBits);
+                        }
+                        break;
+                    }
+                }
             }
         }
     }
 }
 
-void reconnect_websocket(void) {
-    if (g_ctx.ws) {
-        esp_websocket_client_stop(g_ctx.ws);
-        esp_websocket_client_destroy(g_ctx.ws);
-        g_ctx.ws = nullptr;
-    }
+void close_audio_channel(bool update_idle_ui, bool preserve_ring) {
+    g_ctx.ws_connecting.store(false);
     g_ctx.ws_connected.store(false);
     g_ctx.hello_acked.store(false);
     g_ctx.mic_streaming.store(false);
+    g_ctx.pre_roll_draining.store(false);
+    g_ctx.tail_draining.store(false);
+    g_ctx.follow_up_preroll.store(false);
+    g_ctx.ws_connect_started_ms = 0;
+    g_ctx.follow_up_until_ms = 0;
+    g_ctx.ws_warm_until_ms = 0;
+    g_ctx.thinking_since_ms = 0;
+    g_ctx.session_id[0] = '\0';
+    if (!preserve_ring) {
+        g_ctx.pre_roll_active.store(false);
+        g_ctx.turn_recovering.store(false);
+        g_ctx.heard_speech_in_turn.store(false);
+        g_ctx.wake_origin_turn.store(false);
+        g_ctx.saw_post_wake_silence.store(false);
+        g_ctx.listen_started_ms.store(0);
+        g_ctx.silence_since_ms.store(0);
+        g_ctx.turn_recovery_used = false;
+        tx_ring_flush();
+    }
 
-    char target_ws[160] = {};
-    char target_token[128] = {};
-    if (g_ctx.ota_url[0]) {
-        XiaozhiOtaInfo ota = {};
-        esp_err_t ota_err = ota_fetch_metadata(g_ctx.ota_url, g_ctx.device_mac, &ota);
-        if (ota_err == ESP_OK) {
-            if (ota.has_activation && ota.activation_code[0]) {
-                char msg[160];
-                std::snprintf(msg, sizeof(msg), "Mã kích hoạt AI: %s (MAC %s)",
-                              ota.activation_code, g_ctx.device_mac);
-                ESP_LOGW(TAG, ">>> XIAOZHI ACTIVATION CODE: %s (Device-Id: %s) <<<",
-                         ota.activation_code, g_ctx.device_mac);
-                set_state_and_notify(XiaozhiState::Idle, msg);
-                g_ctx.ota_pending_retry = true;
-                g_ctx.next_ota_retry_ms = now_ms() + 10000;
-                return;  // Keep code on screen; retry OTA every 10s until bound!
-            }
-            if (ota.has_websocket && ota.ws_url[0]) {
-                std::snprintf(target_ws, sizeof(target_ws), "%s", ota.ws_url);
-                std::snprintf(target_token, sizeof(target_token), "%s", ota.ws_token);
-            }
+    esp_websocket_client_handle_t old_ws = nullptr;
+    if (g_ctx.tx_mtx && xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(500)) == pdTRUE) {
+        old_ws = g_ctx.ws;
+        g_ctx.ws = nullptr;
+        xSemaphoreGive(g_ctx.tx_mtx);
+    } else {
+        old_ws = g_ctx.ws;
+        g_ctx.ws = nullptr;
+    }
+    if (old_ws) {
+        esp_websocket_client_destroy(old_ws);
+        ESP_LOGI(TAG, "Audio channel closed (preserve_ring=%d, free_int=%u)",
+                 preserve_ring ? 1 : 0,
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+    }
+    g_ctx.ws_connecting.store(false);
+    g_ctx.ws_connected.store(false);
+    g_ctx.hello_acked.store(false);
+    g_ctx.mic_streaming.store(false);
+    if (update_idle_ui) {
+        char idle_sub[112] = {};
+        format_idle_subtitle(idle_sub, sizeof(idle_sub));
+        set_state_and_notify(XiaozhiState::Idle, idle_sub);
+    }
+}
+
+bool fetch_ota_config(void) {
+    if (g_ctx.ota_url[0] == '\0') {
+        std::snprintf(g_ctx.cached_ws_url, sizeof(g_ctx.cached_ws_url), "%s",
+                      g_ctx.ws_url[0] ? g_ctx.ws_url : DEFAULT_WS_URL);
+        g_ctx.cached_ws_token[0] = '\0';
+        g_ctx.cached_ota_ms = now_ms();
+        g_ctx.ota_ready.store(true);
+        g_ctx.activation_pending.store(false);
+        g_ctx.ota_retry_scheduled = false;
+        g_ctx.ota_fail_count = 0;
+        clear_activation_info();
+        if (g_ctx.state.load() == XiaozhiState::Idle) {
+            char idle_sub[112] = {};
+            format_idle_subtitle(idle_sub, sizeof(idle_sub));
+            set_state_and_notify(XiaozhiState::Idle, idle_sub);
+        }
+        return true;
+    }
+
+    XiaozhiOtaInfo ota = {};
+    esp_err_t ota_err = ota_fetch_metadata(g_ctx.ota_url, g_ctx.device_mac, g_ctx.client_id, &ota);
+    if (ota_err == ESP_OK) {
+        g_ctx.ota_fail_count = 0;
+        if (ota.has_activation && ota.activation_code[0]) {
+            g_ctx.ota_ready.store(false);
+            g_ctx.activation_pending.store(true);
+            set_activation_info(ota.activation_code, ota.activation_message);
+            char msg[160];
+            std::snprintf(msg, sizeof(msg), "Mã AI: %s | MAC: %s",
+                          ota.activation_code, g_ctx.device_mac);
+            ESP_LOGW(TAG, ">>> XIAOZHI ACTIVATION CODE: %s (MAC: %s, Client-Id: %s) %s <<<",
+                     ota.activation_code, g_ctx.device_mac, g_ctx.client_id, ota.activation_message);
+            set_state_and_notify(XiaozhiState::Idle, msg);
+            g_ctx.next_ota_retry_ms = now_ms() + 10000;
+            g_ctx.ota_retry_scheduled = true;
+            return false;
+        }
+
+        clear_activation_info();
+        g_ctx.activation_pending.store(false);
+        if (ota.has_websocket && ota.ws_url[0]) {
+            std::snprintf(g_ctx.cached_ws_url, sizeof(g_ctx.cached_ws_url), "%s", ota.ws_url);
+            std::snprintf(g_ctx.cached_ws_token, sizeof(g_ctx.cached_ws_token), "%s", ota.ws_token);
         } else {
-            ESP_LOGW(TAG, "OTA fetch failed (%s) for %s; scheduling OTA retry in 5s",
-                     esp_err_to_name(ota_err), g_ctx.device_mac);
-            set_state_and_notify(XiaozhiState::Idle, "Đang kết nối lại máy chủ AI...");
-            g_ctx.ota_pending_retry = true;
-            g_ctx.next_ota_retry_ms = now_ms() + 5000;
-            return;
+            std::snprintf(g_ctx.cached_ws_url, sizeof(g_ctx.cached_ws_url), "%s",
+                          g_ctx.ws_url[0] ? g_ctx.ws_url : DEFAULT_WS_URL);
+            g_ctx.cached_ws_token[0] = '\0';
+        }
+        g_ctx.cached_ota_ms = now_ms();
+        g_ctx.ota_ready.store(true);
+        g_ctx.ota_retry_scheduled = false;
+        ESP_LOGI(TAG, "Xiaozhi standby ready (ws=%s, token_len=%u, free_int=%u)",
+                 g_ctx.cached_ws_url,
+                 static_cast<unsigned>(std::strlen(g_ctx.cached_ws_token)),
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+        if (g_ctx.state.load() == XiaozhiState::Idle && !g_ctx.pending_listen_after_hello) {
+            char idle_sub[112] = {};
+            format_idle_subtitle(idle_sub, sizeof(idle_sub));
+            set_state_and_notify(XiaozhiState::Idle, idle_sub);
+        }
+        return true;
+    }
+
+    ++g_ctx.ota_fail_count;
+    if (g_ctx.ota_fail_count <= MAX_BOOT_OTA_RETRIES) {
+        static constexpr int64_t kBackoffMs[3] = {5000, 15000, 30000};
+        int64_t delay_ms = kBackoffMs[g_ctx.ota_fail_count - 1];
+        ESP_LOGW(TAG, "OTA fetch failed (%s, attempt %u/%u); retry in %llds",
+                 esp_err_to_name(ota_err),
+                 static_cast<unsigned>(g_ctx.ota_fail_count),
+                 static_cast<unsigned>(MAX_BOOT_OTA_RETRIES),
+                 static_cast<long long>(delay_ms / 1000));
+        g_ctx.next_ota_retry_ms = now_ms() + delay_ms;
+        g_ctx.ota_retry_scheduled = true;
+    } else {
+        ESP_LOGW(TAG, "OTA fetch failed (%s); max retries reached, staying idle until wake/manual refresh",
+                 esp_err_to_name(ota_err));
+        g_ctx.ota_retry_scheduled = false;
+    }
+    return false;
+}
+
+bool open_audio_channel(bool allow_ota_refresh) {
+    if (g_ctx.ws_connected.load() && g_ctx.hello_acked.load()) {
+        return true;
+    }
+    if (g_ctx.ws_connecting.load()) {
+        return true;
+    }
+
+    if (g_ctx.ws) {
+        bool keep_preroll = g_ctx.pre_roll_active.load() || g_ctx.turn_recovering.load();
+        close_audio_channel(false, keep_preroll);
+        if (keep_preroll) {
+            g_ctx.pre_roll_active.store(true);
         }
     }
-    if (target_ws[0] == '\0') {
-        std::snprintf(target_ws, sizeof(target_ws), "%s", g_ctx.ws_url[0] ? g_ctx.ws_url : DEFAULT_WS_URL);
-    }
-    g_ctx.ota_pending_retry = false;
 
-    // Client-Id MUST match Device-Id (MAC) to match OTA registration on xiaozhi-esp32-server!
-    if (target_token[0]) {
+    bool cache_stale = (g_ctx.cached_ws_url[0] == '\0') ||
+                       (g_ctx.ota_url[0] != '\0' && (now_ms() - g_ctx.cached_ota_ms) > OTA_CACHE_TTL_MS);
+    if (cache_stale || g_ctx.activation_pending.load()) {
+        if (!allow_ota_refresh || !fetch_ota_config()) {
+            if (!g_ctx.activation_pending.load()) {
+                set_state_and_notify(XiaozhiState::Idle, "Không lấy được cấu hình AI");
+            }
+            return false;
+        }
+    }
+
+    const char* target_ws = g_ctx.cached_ws_url[0] ? g_ctx.cached_ws_url
+                                                   : (g_ctx.ws_url[0] ? g_ctx.ws_url : DEFAULT_WS_URL);
+    if (g_ctx.cached_ws_token[0]) {
         std::snprintf(g_ctx.ws_headers, sizeof(g_ctx.ws_headers),
                       "Protocol-Version: 1\r\nDevice-Id: %s\r\nClient-Id: %s\r\nAuthorization: Bearer %s\r\n",
-                      g_ctx.device_mac, g_ctx.device_mac, target_token);
+                      g_ctx.device_mac, g_ctx.client_id, g_ctx.cached_ws_token);
     } else {
         std::snprintf(g_ctx.ws_headers, sizeof(g_ctx.ws_headers),
                       "Protocol-Version: 1\r\nDevice-Id: %s\r\nClient-Id: %s\r\n",
-                      g_ctx.device_mac, g_ctx.device_mac);
+                      g_ctx.device_mac, g_ctx.client_id);
     }
 
     esp_websocket_client_config_t cfg = {};
     cfg.uri = target_ws;
     cfg.headers = g_ctx.ws_headers;
     cfg.buffer_size = 4096;
-    cfg.task_stack = 16384;  // Required for mbedTLS cert bundle + Opus decode in WS task
-    cfg.reconnect_timeout_ms = 5000;
-    cfg.network_timeout_ms = 8000;
+    cfg.task_stack = 16384;
+    cfg.task_core_id_set = true;
+    cfg.task_core_id = 0;
+    cfg.task_prio = 5;
+    cfg.disable_auto_reconnect = true;
+    cfg.network_timeout_ms = WS_NETWORK_TIMEOUT_MS;
+    cfg.keep_alive_enable = true;
+    cfg.keep_alive_idle = 15;
+    cfg.keep_alive_interval = 5;
+    cfg.keep_alive_count = 3;
+    cfg.ping_interval_sec = 20;
+    cfg.pingpong_timeout_sec = 45;
     if (std::strncmp(target_ws, "wss://", 6) == 0) {
         cfg.crt_bundle_attach = esp_crt_bundle_attach;
     }
 
-    g_ctx.ws = esp_websocket_client_init(&cfg);
-    if (!g_ctx.ws) {
-        set_state_and_notify(XiaozhiState::Error, "Không tạo được WS client");
-        return;
+    esp_websocket_client_handle_t new_ws = esp_websocket_client_init(&cfg);
+    if (!new_ws) {
+        set_state_and_notify(XiaozhiState::Idle, "Không tạo được WS client");
+        return false;
     }
-    esp_websocket_register_events(g_ctx.ws, WEBSOCKET_EVENT_ANY, ws_event_handler, nullptr);
-    esp_err_t serr = esp_websocket_client_start(g_ctx.ws);
+    if (g_ctx.tx_mtx && xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(500)) == pdTRUE) {
+        g_ctx.ws = new_ws;
+        xSemaphoreGive(g_ctx.tx_mtx);
+    } else {
+        g_ctx.ws = new_ws;
+    }
+    esp_websocket_register_events(new_ws, WEBSOCKET_EVENT_ANY, ws_event_handler, nullptr);
+    g_ctx.last_ws_http_status.store(0);
+    g_ctx.ws_connecting.store(true);
+    g_ctx.ws_connect_started_ms = now_ms();
+    ESP_LOGI(TAG, "Opening audio channel: %s (token_len=%u, free_int=%u, largest_int=%u)",
+             target_ws,
+             static_cast<unsigned>(std::strlen(g_ctx.cached_ws_token)),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+    esp_err_t serr = esp_websocket_client_start(new_ws);
     if (serr != ESP_OK) {
+        g_ctx.ws_connecting.store(false);
+        g_ctx.ws_connect_started_ms = 0;
         ESP_LOGE(TAG, "esp_websocket_client_start failed: %s", esp_err_to_name(serr));
-        set_state_and_notify(XiaozhiState::Error, "Lỗi khởi động WS task");
-        return;
+        close_audio_channel(false);
+        set_state_and_notify(XiaozhiState::Idle, "Lỗi khởi động WS task");
+        return false;
     }
-    ESP_LOGI(TAG, "Connecting Xiaozhi WS: %s (Device-Id: %s)", target_ws, g_ctx.device_mac);
+    return true;
 }
 
 void xiaozhi_worker_task(void* /*arg*/) {
     while (true) {
         uint32_t bits = 0;
-        xTaskNotifyWait(0, 0xFFFFFFFFU, &bits, pdMS_TO_TICKS(250));
+        xTaskNotifyWait(0, 0xFFFFFFFFU, &bits, pdMS_TO_TICKS(40));
 
-        if (bits & BIT_RECONNECT) {
-            reconnect_websocket();
-        } else if (g_ctx.ota_pending_retry && now_ms() >= g_ctx.next_ota_retry_ms) {
-            reconnect_websocket();
+        if (bits & BIT_OTA_REFRESH) {
+            close_audio_channel(false);
+            g_ctx.ota_fail_count = 0;
+            g_ctx.cached_ws_url[0] = '\0';
+            g_ctx.cached_ws_token[0] = '\0';
+            fetch_ota_config();
+        } else if (g_ctx.ota_retry_scheduled && now_ms() >= g_ctx.next_ota_retry_ms) {
+            g_ctx.ota_retry_scheduled = false;
+            fetch_ota_config();
         }
+
+        if (bits & BIT_SEND_HELLO) {
+            if (g_ctx.ws != nullptr && g_ctx.ws_connected.load() && !g_ctx.hello_acked.load()) {
+                send_hello_message();
+            }
+        }
+
+        if (bits & BIT_WS_RECOVER_TURN) {
+            if (!g_ctx.turn_recovery_used && !g_ctx.mic_paused.load()) {
+                g_ctx.turn_recovery_used = true;
+                ESP_LOGW(TAG, "WS dropped mid-turn -> auto-reconnecting with %u backup samples in PSRAM",
+                         static_cast<unsigned>(tx_ring_size()));
+                g_ctx.pre_roll_active.store(true);
+                g_ctx.pending_listen_after_hello = true;
+                close_audio_channel(false, true);
+                g_ctx.turn_recovering.store(false);
+                set_state_and_notify(XiaozhiState::Idle, "Đang nối lại AI (giữ câu nói)...");
+                if (!open_audio_channel(true)) {
+                    g_ctx.pending_listen_after_hello = false;
+                    close_audio_channel(false, false);
+                    set_state_and_notify(XiaozhiState::Idle, "Mất kết nối AI • Chạm hoặc gọi lại");
+                }
+            } else {
+                g_ctx.turn_recovering.store(false);
+                bits |= BIT_WS_CLEANUP;
+            }
+        }
+
+        if (bits & BIT_WS_CLEANUP) {
+            int http_st = g_ctx.last_ws_http_status.exchange(0);
+            bool want_retry_token = g_ctx.pending_listen_after_hello &&
+                                    !g_ctx.open_retried_after_ota &&
+                                    g_ctx.ota_url[0] != '\0' &&
+                                    (http_st == 401 || http_st == 403);
+            bool was_active_turn = g_ctx.pending_listen_after_hello ||
+                                   (g_ctx.state.load() != XiaozhiState::Idle);
+            close_audio_channel(false, want_retry_token);
+            if (want_retry_token) {
+                ESP_LOGW(TAG, "WS auth HTTP %d -> refreshing OTA token once", http_st);
+                g_ctx.open_retried_after_ota = true;
+                g_ctx.cached_ws_url[0] = '\0';
+                g_ctx.cached_ws_token[0] = '\0';
+                if (!open_audio_channel(true)) {
+                    g_ctx.pending_listen_after_hello = false;
+                    tx_ring_flush();
+                }
+            } else {
+                g_ctx.pending_listen_after_hello = false;
+                g_ctx.open_retried_after_ota = false;
+                char idle_sub[112] = {};
+                if (was_active_turn && !g_ctx.activation_pending.load()) {
+                    std::snprintf(idle_sub, sizeof(idle_sub), "Mất kết nối AI • Chạm hoặc gọi lại");
+                } else {
+                    format_idle_subtitle(idle_sub, sizeof(idle_sub));
+                }
+                set_state_and_notify(XiaozhiState::Idle, idle_sub);
+            }
+        }
+
         if (bits & BIT_WAKE_WORD) {
             ESP_LOGI(TAG, "Handling Wake Word -> start listening");
-            start_listening_turn(true);
+            start_listening_turn(true, true, false);
         }
         if (bits & BIT_VAD_SPEECH) {
-            ESP_LOGI(TAG, "Follow-up VAD speech -> continuing conversation");
-            start_listening_turn(false);
+            const bool manual = g_ctx.pending_listen_manual;
+            const bool stop_soon = g_ctx.pending_ptt_stop_after_hello;
+            g_ctx.pending_listen_manual = false;
+            g_ctx.pending_ptt_stop_after_hello = false;
+            ESP_LOGI(TAG, "Starting/continuing listening turn (manual=%d)", manual ? 1 : 0);
+            start_listening_turn(false, false, manual);
+            if (manual && stop_soon && g_ctx.state.load() == XiaozhiState::Listening) {
+                int64_t drain_end = now_ms() + 1400;
+                while (g_ctx.ws_connected.load() && tx_ring_size() >= PCM_FRAME_SAMPLES && now_ms() < drain_end) {
+                    vTaskDelay(pdMS_TO_TICKS(20));
+                }
+                stop_listening_turn(true);
+            }
+        }
+        if (bits & BIT_PTT_START) {
+            ESP_LOGI(TAG, "PTT hold -> start forced manual listening");
+            start_listening_turn(true, false, true);
+        }
+        if (bits & BIT_PTT_STOP) {
+            if (g_ctx.state.load() == XiaozhiState::Listening && g_ctx.ptt_manual_mode.load()) {
+                ESP_LOGI(TAG, "PTT release -> stop listening immediately");
+                stop_listening_turn(true);
+            } else if (g_ctx.pending_listen_after_hello && g_ctx.pending_listen_manual) {
+                ESP_LOGI(TAG, "PTT released while WS connecting -> will stop right after pre-roll drain");
+                g_ctx.pending_ptt_stop_after_hello = true;
+            }
         }
         if (bits & BIT_TOGGLE_CHAT) {
             XiaozhiState cur = g_ctx.state.load();
@@ -526,34 +1302,161 @@ void xiaozhi_worker_task(void* /*arg*/) {
                 g_ctx.speaker_abort.store(true);
                 board_audio_flush_playback();
                 send_abort_message("user_tap");
+                close_audio_channel(false);
                 set_state_and_notify(XiaozhiState::Idle, "Đã ngắt lời AI");
             } else if (cur == XiaozhiState::Listening) {
-                stop_listening_turn();
+                stop_listening_turn(true);
+            } else if (g_ctx.ws_connecting.load()) {
+                g_ctx.pending_listen_after_hello = false;
+                g_ctx.pending_listen_manual = false;
+                g_ctx.pending_ptt_stop_after_hello = false;
+                close_audio_channel(true);
             } else {
-                start_listening_turn(true);
+                start_listening_turn(true, false, false);
             }
         }
         if (bits & BIT_TTS_DONE) {
-            // Wait briefly for jitter buffer to finish draining cleanly
             int wait_loops = 0;
-            while (board_audio_is_playing() && !g_ctx.speaker_abort.load() && wait_loops < 60) {
-                vTaskDelay(pdMS_TO_TICKS(30));
+            while (board_audio_is_playing() && !g_ctx.speaker_abort.load() && wait_loops < 120) {
+                vTaskDelay(pdMS_TO_TICKS(20));
                 ++wait_loops;
             }
             if (g_ctx.state.load() == XiaozhiState::Speaking) {
-                set_state_and_notify(XiaozhiState::Idle,
-                                     g_ctx.follow_up_sec > 0 ? "Đang chờ câu tiếp theo..." : "Sẵn sàng");
-                g_ctx.guard_until_ms = now_ms() + 350;
-                g_ctx.follow_up_until_ms =
-                    (g_ctx.follow_up_sec > 0) ? (now_ms() + 350 + static_cast<int64_t>(g_ctx.follow_up_sec) * 1000LL) : 0;
+                if (g_ctx.follow_up_sec > 0 && g_ctx.ws_connected.load()) {
+                    tx_ring_flush();
+                    g_ctx.follow_up_preroll.store(true);
+                    set_state_and_notify(XiaozhiState::Idle, "Đang chờ câu tiếp theo...");
+                    g_ctx.guard_until_ms = now_ms() + TTS_GUARD_MS;
+                    g_ctx.follow_up_until_ms =
+                        now_ms() + TTS_GUARD_MS + static_cast<int64_t>(g_ctx.follow_up_sec) * 1000LL;
+                    g_ctx.ws_warm_until_ms = 0;
+                } else if (g_ctx.ws_connected.load()) {
+                    g_ctx.guard_until_ms = now_ms() + TTS_GUARD_MS;
+                    g_ctx.follow_up_until_ms = 0;
+                    g_ctx.follow_up_preroll.store(false);
+                    g_ctx.ws_warm_until_ms = now_ms() + WS_WARM_IDLE_MS;
+                    char idle_sub[112] = {};
+                    format_idle_subtitle(idle_sub, sizeof(idle_sub));
+                    set_state_and_notify(XiaozhiState::Idle, idle_sub);
+                } else {
+                    g_ctx.guard_until_ms = now_ms() + TTS_GUARD_MS;
+                    g_ctx.follow_up_preroll.store(false);
+                    close_audio_channel(true);
+                }
             }
         }
 
-        // Clear follow-up prompt text once follow-up window expires
+        // Catch immediate follow-up speech even if VAD stayed high across TTS end
+        if (g_ctx.state.load() == XiaozhiState::Idle && g_ctx.follow_up_until_ms > 0 &&
+            !g_ctx.mic_paused.load() && g_ctx.ws_connected.load()) {
+            int64_t t = now_ms();
+            if (t >= g_ctx.guard_until_ms && t < g_ctx.follow_up_until_ms) {
+                bool voice_now = g_ctx.vad_speaking.load() ||
+                                 ((t - g_ctx.last_mic_energy_ms.load()) <= 150);
+                if (voice_now) {
+                    ESP_LOGI(TAG, "Follow-up voice detected -> start listening immediately");
+                    start_listening_turn(false, false);
+                }
+            }
+        }
+
+        if (g_ctx.state.load() == XiaozhiState::Listening) {
+            int64_t t = now_ms();
+            int64_t ls = g_ctx.listen_started_ms.load();
+            if (g_ctx.ptt_manual_mode.load()) {
+                // Forced manual PTT: bypass Local VAD early stop & 5s timeout (30s safety cap)
+                if (ls > 0 && (t - ls) >= 30000LL) {
+                    ESP_LOGW(TAG, "PTT 30s safety timeout -> stop listening");
+                    stop_listening_turn(true);
+                }
+            } else {
+                int64_t last_e = g_ctx.last_mic_energy_ms.load();
+                bool recent_energy = (last_e > 0 && (t - last_e) < LOCAL_VAD_SILENCE_STOP_MS);
+
+                // Prevent residual wake-word VAD from falsely arming end-of-speech
+                if (!g_ctx.heard_speech_in_turn.load() && ls > 0) {
+                    bool can_arm = !g_ctx.wake_origin_turn.load() ||
+                                   g_ctx.saw_post_wake_silence.load() ||
+                                   ((t - ls) >= WAKE_SPEECH_SETTLE_MS && recent_energy);
+                    if (can_arm && (g_ctx.vad_speaking.load() || ((t - ls) >= WAKE_SPEECH_SETTLE_MS && recent_energy))) {
+                        g_ctx.heard_speech_in_turn.store(true);
+                        g_ctx.silence_since_ms.store(0);
+                    }
+                }
+                if (!g_ctx.pre_roll_draining.load()) {
+                    if (g_ctx.heard_speech_in_turn.load()) {
+                        int64_t sil = g_ctx.silence_since_ms.load();
+                        if (!g_ctx.vad_speaking.load() && !recent_energy) {
+                            if (sil == 0) {
+                                g_ctx.silence_since_ms.store(t);
+                            } else if ((t - sil) >= LOCAL_VAD_SILENCE_STOP_MS) {
+                                ESP_LOGI(TAG, "Local VAD end-of-speech -> stop listening");
+                                stop_listening_turn(true);
+                            }
+                        } else if (recent_energy) {
+                            g_ctx.silence_since_ms.store(0);
+                        }
+                    } else if (ls > 0 && (t - ls) >= LOCAL_VAD_NO_SPEECH_TIMEOUT_MS) {
+                        ESP_LOGI(TAG, "Local VAD no-speech timeout (5.0s) -> Idle (WS warm %llds)",
+                                 static_cast<long long>(WS_WARM_IDLE_MS / 1000LL));
+                        g_ctx.mic_streaming.store(false);
+                        g_ctx.pre_roll_active.store(false);
+                        g_ctx.pre_roll_draining.store(false);
+                        g_ctx.wake_origin_turn.store(false);
+                        g_ctx.saw_post_wake_silence.store(false);
+                        g_ctx.listen_started_ms.store(0);
+                        g_ctx.silence_since_ms.store(0);
+                        tx_ring_flush();
+                        send_listen_state("stop");
+                        if (g_ctx.ws_connected.load()) {
+                            g_ctx.ws_warm_until_ms = t + WS_WARM_IDLE_MS;
+                        }
+                        char idle_sub[112] = {};
+                        format_idle_subtitle(idle_sub, sizeof(idle_sub));
+                        set_state_and_notify(XiaozhiState::Idle, idle_sub);
+                    }
+                }
+            }
+        }
+
+        if (g_ctx.ws_connect_started_ms > 0 && !g_ctx.hello_acked.load() &&
+            (now_ms() - g_ctx.ws_connect_started_ms) >= WS_CONNECT_TIMEOUT_MS) {
+            ESP_LOGW(TAG, "WS connect/hello timeout (%lldms) -> closing channel",
+                     static_cast<long long>(WS_CONNECT_TIMEOUT_MS));
+            g_ctx.pending_listen_after_hello = false;
+            close_audio_channel(false);
+            set_state_and_notify(XiaozhiState::Idle, "Kết nối AI quá hạn • Thử lại sau");
+        }
+
+        if (g_ctx.thinking_since_ms > 0 && (now_ms() - g_ctx.thinking_since_ms) >= 15000 &&
+            g_ctx.state.load() == XiaozhiState::Thinking) {
+            g_ctx.thinking_since_ms = 0;
+            ESP_LOGW(TAG, "Thinking timeout (15s) -> closing audio channel");
+            close_audio_channel(true);
+        }
+
         if (g_ctx.follow_up_until_ms > 0 && now_ms() >= g_ctx.follow_up_until_ms &&
             g_ctx.state.load() == XiaozhiState::Idle) {
             g_ctx.follow_up_until_ms = 0;
-            set_state_and_notify(XiaozhiState::Idle, "Sẵn sàng • Gọi \"Hi ESP\" hoặc chạm màn hình");
+            g_ctx.follow_up_preroll.store(false);
+            tx_ring_flush();
+            if (g_ctx.ws_connected.load()) {
+                g_ctx.ws_warm_until_ms = now_ms() + WS_WARM_IDLE_MS;
+                ESP_LOGI(TAG, "Follow-up window ended -> Idle (keeping WS warm %llds)",
+                         static_cast<long long>(WS_WARM_IDLE_MS / 1000LL));
+                char idle_sub[112] = {};
+                format_idle_subtitle(idle_sub, sizeof(idle_sub));
+                set_state_and_notify(XiaozhiState::Idle, idle_sub);
+            }
+        }
+
+        if (g_ctx.ws_warm_until_ms > 0 && now_ms() >= g_ctx.ws_warm_until_ms &&
+            g_ctx.state.load() == XiaozhiState::Idle &&
+            !g_ctx.ws_connecting.load() && !g_ctx.pending_listen_after_hello) {
+            g_ctx.ws_warm_until_ms = 0;
+            ESP_LOGI(TAG, "WS warm-idle expired (%llds) -> closing audio channel",
+                     static_cast<long long>(WS_WARM_IDLE_MS / 1000LL));
+            close_audio_channel(true);
         }
     }
 }
@@ -582,9 +1485,38 @@ XiaozhiEmotion xiaozhi_parse_emotion(const char* name) {
     return XiaozhiEmotion::Neutral;
 }
 
-bool xiaozhi_is_connected(void) { return g_ctx.ws_connected.load(); }
+bool xiaozhi_is_connected(void) { return g_ctx.ws_connected.load() || g_ctx.ota_ready.load(); }
+bool xiaozhi_is_session_busy(void) {
+    XiaozhiState st = g_ctx.state.load();
+    return g_ctx.ws_connecting.load() ||
+           g_ctx.pre_roll_active.load() ||
+           g_ctx.turn_recovering.load() ||
+           g_ctx.mic_streaming.load() ||
+           st == XiaozhiState::Listening ||
+           st == XiaozhiState::Thinking ||
+           st == XiaozhiState::Speaking;
+}
 XiaozhiState xiaozhi_get_state(void) { return g_ctx.state.load(); }
-bool xiaozhi_is_wake_word_active(void) { return wake_word_engine_is_active(); }
+bool xiaozhi_is_wake_word_active(void) { return wake_word_engine_is_active() && !g_ctx.focus_mode.load(); }
+
+void xiaozhi_get_device_info(XiaozhiDeviceInfo* out) {
+    if (!out) return;
+    std::memset(out, 0, sizeof(*out));
+    if (g_ctx.info_mtx && xSemaphoreTake(g_ctx.info_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        std::snprintf(out->device_mac, sizeof(out->device_mac), "%s", g_ctx.device_mac);
+        std::snprintf(out->client_id, sizeof(out->client_id), "%s", g_ctx.client_id);
+        std::snprintf(out->activation_code, sizeof(out->activation_code), "%s", g_ctx.activation_code);
+        std::snprintf(out->activation_message, sizeof(out->activation_message), "%s", g_ctx.activation_message);
+        xSemaphoreGive(g_ctx.info_mtx);
+    }
+    out->connected = xiaozhi_is_connected();
+}
+
+void xiaozhi_trigger_reconnect(void) {
+    if (g_ctx.worker_task) {
+        xTaskNotify(g_ctx.worker_task, BIT_OTA_REFRESH, eSetBits);
+    }
+}
 
 esp_err_t xiaozhi_bridge_init(const XiaozhiReadOnlyCallbacks* cbs) {
     if (g_ctx.initialized) {
@@ -600,18 +1532,19 @@ esp_err_t xiaozhi_bridge_init(const XiaozhiReadOnlyCallbacks* cbs) {
         lab_mcp_set_callbacks(cbs);
     }
 
-    uint8_t mac[6] = {};
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    std::snprintf(g_ctx.device_mac, sizeof(g_ctx.device_mac),
-                  "%02x:%02x:%02x:%02x:%02x:%02x",
-                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    ota_get_device_id(g_ctx.device_mac, sizeof(g_ctx.device_mac));
+    ota_get_client_id(g_ctx.client_id, sizeof(g_ctx.client_id));
+    ESP_LOGI(TAG, "Device-Id=%s Client-Id=%s", g_ctx.device_mac, g_ctx.client_id);
 
     std::snprintf(g_ctx.ota_url, sizeof(g_ctx.ota_url), "%s", DEFAULT_OTA_URL);
     std::snprintf(g_ctx.ws_url, sizeof(g_ctx.ws_url), "%s", DEFAULT_WS_URL);
 
     g_ctx.tx_mtx = xSemaphoreCreateMutex();
+    g_ctx.tx_ring_mtx = xSemaphoreCreateMutex();
+    g_ctx.info_mtx = xSemaphoreCreateMutex();
     g_ctx.ws_rx_buf = static_cast<char*>(heap_caps_malloc(WS_TEXT_RX_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     g_ctx.ws_bin_buf = static_cast<uint8_t*>(heap_caps_malloc(WS_BIN_RX_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    g_ctx.tx_ring = static_cast<int16_t*>(heap_caps_calloc(TX_PCM_RING_SAMPLES, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     g_ctx.pcm_acc = static_cast<int16_t*>(heap_caps_calloc(PCM_FRAME_SAMPLES, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 
 #if XIAOZHI_USE_OPUS
@@ -622,14 +1555,17 @@ esp_err_t xiaozhi_bridge_init(const XiaozhiReadOnlyCallbacks* cbs) {
     g_ctx.opus_tx_buf = static_cast<uint8_t*>(heap_caps_malloc(OPUS_TX_PACKET_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (err_enc == OPUS_OK && err_dec == OPUS_OK && g_ctx.opus_enc && g_ctx.opus_dec) {
         opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_BITRATE(24000));
-        opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_COMPLEXITY(3));
+        opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_COMPLEXITY(0));
         opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
         g_ctx.use_opus.store(true);
-        ESP_LOGI(TAG, "Opus 16kHz codec initialized");
+        ESP_LOGI(TAG, "Opus 16kHz codec initialized (complexity=0)");
     }
 #endif
 
-    xTaskCreatePinnedToCoreWithCaps(xiaozhi_worker_task, "xz_worker", 6144, nullptr, 4, &g_ctx.worker_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    xTaskCreatePinnedToCoreWithCaps(xiaozhi_worker_task, "xz_worker", 12288, nullptr, 4,
+                                    &g_ctx.worker_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    xTaskCreatePinnedToCoreWithCaps(xiaozhi_opus_tx_task, "xz_opus_tx", 32768, nullptr, 3,
+                                    &g_ctx.opus_tx_task, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
     WakeWordCallbacks ww_cbs = {};
     ww_cbs.on_wake_word = on_afe_wake_word;
@@ -641,8 +1577,29 @@ esp_err_t xiaozhi_bridge_init(const XiaozhiReadOnlyCallbacks* cbs) {
     return ESP_OK;
 }
 
-void xiaozhi_on_touch_press(void) { xiaozhi_toggle_chat(); }
-void xiaozhi_on_touch_release(void) {}
+void xiaozhi_on_touch_press(void) {
+    if (g_ctx.worker_task) {
+        xTaskNotify(g_ctx.worker_task, BIT_PTT_START, eSetBits);
+    }
+}
+
+void xiaozhi_on_touch_release(void) {
+    if (g_ctx.worker_task) {
+        xTaskNotify(g_ctx.worker_task, BIT_PTT_STOP, eSetBits);
+    }
+}
+
+void xiaozhi_set_focus_mode(bool enabled) {
+    g_ctx.focus_mode.store(enabled);
+    ESP_LOGI(TAG, "Xiaozhi Focus Mode %s (wake word %s)",
+             enabled ? "ENABLED" : "DISABLED",
+             enabled ? "suppressed" : "restored");
+    if (g_ctx.state.load() == XiaozhiState::Idle) {
+        char idle_sub[112] = {};
+        format_idle_subtitle(idle_sub, sizeof(idle_sub));
+        set_state_and_notify(XiaozhiState::Idle, idle_sub);
+    }
+}
 
 void xiaozhi_toggle_chat(void) {
     if (g_ctx.worker_task) {
@@ -672,7 +1629,63 @@ esp_err_t xiaozhi_apply_runtime_config(const char* ota_url,
         std::snprintf(g_ctx.ws_url, sizeof(g_ctx.ws_url), "%s", ws_url);
     }
     if (g_ctx.worker_task) {
-        xTaskNotify(g_ctx.worker_task, BIT_RECONNECT, eSetBits);
+        xTaskNotify(g_ctx.worker_task, BIT_OTA_REFRESH, eSetBits);
     }
     return ESP_OK;
+}
+
+esp_err_t xiaozhi_apply_wake_config(bool wake_word_enabled,
+                                    bool aec_enabled,
+                                    uint8_t wake_mode,
+                                    const char* wake_model,
+                                    const char* wake_phrase,
+                                    uint8_t wake_sensitivity) {
+    g_ctx.wake_word_enabled = wake_word_enabled;
+    g_ctx.aec_enabled = aec_enabled;
+
+    WakeWordRuntimeConfig wcfg = {};
+    wcfg.wake_enabled = wake_word_enabled;
+    wcfg.aec_enabled = aec_enabled;
+    wcfg.wake_mode = wake_mode;
+    if (wake_model && wake_model[0]) {
+        std::snprintf(wcfg.wake_model, sizeof(wcfg.wake_model), "%s", wake_model);
+    }
+    if (wake_phrase && wake_phrase[0]) {
+        std::snprintf(wcfg.wake_phrase, sizeof(wcfg.wake_phrase), "%s", wake_phrase);
+    }
+    wcfg.wake_sensitivity = wake_sensitivity;
+
+    esp_err_t err = wake_word_engine_apply_config(&wcfg);
+    if (err == ESP_OK && xiaozhi_is_connected() &&
+        g_ctx.state.load() == XiaozhiState::Idle && g_ctx.follow_up_until_ms == 0) {
+        char idle_sub[112] = {};
+        format_idle_subtitle(idle_sub, sizeof(idle_sub));
+        set_state_and_notify(XiaozhiState::Idle, idle_sub);
+    }
+    return err;
+}
+
+void xiaozhi_get_active_wake_label(char* out, size_t len) {
+    wake_word_engine_get_active_label(out, len);
+}
+
+void xiaozhi_set_mic_paused(bool paused) {
+    g_ctx.mic_paused.store(paused);
+    if (paused) {
+        if (g_ctx.mic_streaming.load() || g_ctx.pre_roll_active.load() ||
+            g_ctx.follow_up_preroll.load() || g_ctx.turn_recovering.load()) {
+            g_ctx.mic_streaming.store(false);
+            g_ctx.pre_roll_active.store(false);
+            g_ctx.pre_roll_draining.store(false);
+            g_ctx.follow_up_preroll.store(false);
+            g_ctx.turn_recovering.store(false);
+            g_ctx.tail_draining.store(false);
+            tx_ring_flush();
+        }
+        if (g_ctx.state.load() == XiaozhiState::Speaking) {
+            g_ctx.speaker_abort.store(true);
+            board_audio_flush_playback();
+        }
+    }
+    wake_word_engine_set_paused(paused);
 }

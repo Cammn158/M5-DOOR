@@ -82,3 +82,13 @@ th { color: var(--muted); font-weight: 600; }
 .tbl-wrap { overflow-x: auto; }
 .muted { color: var(--muted); font-size: 0.85rem; }
 .hide { display: none !important; }
+.box { background: var(--card2); border: 1px solid var(--bd); border-radius: 8px; padding: 10px; margin: 10px 0; }
+.ey-top { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 10px; }
+.ey-cv-box { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+#ey-cv { width: 240px; height: 240px; border-radius: 14px; border: 2px solid var(--bd); background: #030712; display: block; }
+.ey-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; flex: 1; min-width: 220px; }
+.ey-cols input[type="color"] { height: 38px; padding: 2px 4px; cursor: pointer; }
+.rng-row { display: flex; justify-content: space-between; font-size: 0.82rem; color: var(--muted); margin: 6px 0 2px; }
+.rng-row b { color: var(--txt); }
+input[type="range"] { padding: 0; accent-color: var(--pri); cursor: pointer; }
+.preset-btn.active { background: var(--pri); color: #082f49; border-color: var(--pri); }

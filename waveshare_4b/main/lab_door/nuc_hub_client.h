@@ -22,6 +22,7 @@ esp_err_t nuc_hub_lock(void);
 esp_err_t nuc_hub_push_schedule(const DaySchedule days[7], bool lockdown);
 esp_err_t nuc_hub_push_relay(const RelayConfig* cfg);
 esp_err_t nuc_hub_sync_once(void);
+void nuc_hub_request_sync_now(void);
 
 // Instant async queue handled by dedicated high-priority nuc_cmd task (never blocked by polling)
 esp_err_t nuc_hub_enqueue_desk_unlock(const char* actor);

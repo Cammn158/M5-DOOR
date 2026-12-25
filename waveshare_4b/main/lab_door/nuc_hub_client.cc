@@ -25,6 +25,12 @@
 #include "board_hal.h"
 #endif
 
+#if __has_include("contracts/xiaozhi_bridge.h")
+#include "contracts/xiaozhi_bridge.h"
+#else
+#include "xiaozhi_bridge.h"
+#endif
+
 #if __has_include("esp_crt_bundle.h")
 #include "esp_crt_bundle.h"
 #endif
@@ -38,7 +44,7 @@ constexpr uint32_t HUB_CFG_MAGIC = 0x4E554348U;
 constexpr uint32_t HUB_CFG_VERSION = 1;
 constexpr const char* DEFAULT_HUB_TOKEN = "aclab-m5-sync-2026";
 constexpr size_t MAX_HTTP_RESP_BYTES = 4096;
-constexpr uint32_t SYNC_INTERVAL_MS = 4000;
+constexpr uint32_t SYNC_INTERVAL_MS = 8000;
 constexpr int HTTPS_MIN_TIMEOUT_MS = 6000;
 constexpr int HTTP_MIN_TIMEOUT_MS = 2500;
 
@@ -341,6 +347,7 @@ void nuc_sync_task_fn(void* /*arg*/) {
     while (s_running) {
         vTaskDelay(pdMS_TO_TICKS(100));
         if (!nuc_hub_is_enabled()) continue;
+        if (!s_force_sync_now && xiaozhi_is_session_busy()) continue;
 
         const int64_t now_ms = esp_timer_get_time() / 1000LL;
         if (s_force_sync_now || last_poll_ms == 0 ||
@@ -674,11 +681,14 @@ esp_err_t nuc_hub_sync_once(void) {
             board_audio_play_chime(ChimeType::UnlockOk);
             door_config_emit_event(DoorUiEvent::UnlockOk, evt_actor.c_str(), evt_detail.c_str());
         } else if (evt_kind == "bell") {
-            board_audio_play_chime(ChimeType::Doorbell);
+            const bool quiet = door_is_quiet_mode();
+            if (!quiet) {
+                board_audio_play_chime(ChimeType::Doorbell);
+            }
             door_config_emit_event(DoorUiEvent::DoorbellRung, evt_actor.c_str(), evt_detail.c_str());
-            // Play visitor's recorded voice clip from AtomS3R outside door if available
+            // Play visitor's recorded voice clip from AtomS3R outside door if available (muted in Focus Mode)
             HubConfig hcfg{};
-            if (nuc_hub_get_config(&hcfg) == ESP_OK && hcfg.enabled && hcfg.url[0]) {
+            if (!quiet && nuc_hub_get_config(&hcfg) == ESP_OK && hcfg.enabled && hcfg.url[0]) {
                 char pcm_url[224];
                 std::snprintf(pcm_url, sizeof(pcm_url), "%s/api/device/doorbell.pcm", hcfg.url);
                 esp_http_client_config_t pcfg{};
@@ -708,6 +718,10 @@ esp_err_t nuc_hub_sync_once(void) {
         }
     }
     return ESP_OK;
+}
+
+void nuc_hub_request_sync_now(void) {
+    s_force_sync_now = true;
 }
 
 esp_err_t nuc_hub_enqueue_desk_unlock(const char* actor) {
@@ -745,6 +759,7 @@ void intercom_ws_event_cb(void* /*arg*/, esp_event_base_t /*base*/, int32_t even
         }
     } else if (event_id == WEBSOCKET_EVENT_DISCONNECTED || event_id == WEBSOCKET_EVENT_CLOSED) {
         s_ic_active = false;
+        xiaozhi_set_mic_paused(false);
     }
 }
 
@@ -794,10 +809,12 @@ esp_err_t nuc_hub_intercom_start(void) {
     s_ic_ws = esp_websocket_client_init(&wcfg);
     if (!s_ic_ws) return ESP_ERR_NO_MEM;
     esp_websocket_register_events(s_ic_ws, WEBSOCKET_EVENT_ANY, intercom_ws_event_cb, nullptr);
+    xiaozhi_set_mic_paused(true);
     s_ic_active = true;
     esp_err_t err = esp_websocket_client_start(s_ic_ws);
     if (err != ESP_OK) {
         s_ic_active = false;
+        xiaozhi_set_mic_paused(false);
         esp_websocket_client_destroy(s_ic_ws);
         s_ic_ws = nullptr;
         return err;
@@ -818,6 +835,7 @@ void nuc_hub_intercom_stop(void) {
         s_ic_ws = nullptr;
     }
     board_audio_flush_playback();
+    xiaozhi_set_mic_paused(false);
     ESP_LOGI(TAG, "2-way Intercom stopped");
 }
 

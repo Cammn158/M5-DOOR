@@ -23,9 +23,14 @@ file(GLOB_RECURSE XIAOZHI_SRCS
     "xiaozhi/*.c"
 )
 
-file(GLOB_RECURSE UI_SRCS
-    "ui_lcd/*.cc"
-    "ui_lcd/*.c"
+set(UI_SRCS
+    "ui_lcd/ui_lcd.cc"
+    "ui_lcd/screen_eyes.cc"
+    "ui_lcd/screen_clock.cc"
+    "ui_lcd/screen_dashboard.cc"
+    "ui_lcd/screen_quick_drawer.cc"
+    "ui_lcd/screen_door_alert.cc"
+    "ui_lcd/screen_qr.cc"
 )
 
 file(GLOB ASSET_SRCS
@@ -86,3 +91,11 @@ idf_component_register(
 )
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
+
+idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
+if(NOT lvgl_lib)
+    idf_component_get_property(lvgl_lib lvgl COMPONENT_LIB)
+endif()
+if(lvgl_lib)
+    target_include_directories(${lvgl_lib} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+endif()
