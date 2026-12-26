@@ -370,7 +370,9 @@
     { style: 1, bg_color: "#0b0618", idle_color: "#f472b6", listen_color: "#38bdf8", speak_color: "#fb7185", think_color: "#c084fc", eye_w: 126, eye_h: 158, eye_radius: 63, eye_gap: 50, glow_level: 35 },
     { style: 2, bg_color: "#02040a", idle_color: "#00f5d4", listen_color: "#00bbf9", speak_color: "#f15bb5", think_color: "#9b5de5", eye_w: 132, eye_h: 118, eye_radius: 26, eye_gap: 48, glow_level: 85 },
     { style: 3, bg_color: "#090d16", idle_color: "#e2e8f0", listen_color: "#7dd3fc", speak_color: "#86efac", think_color: "#cbd5e1", eye_w: 112, eye_h: 134, eye_radius: 56, eye_gap: 64, glow_level: 20 },
-    { style: 4, bg_color: "#05070d", idle_color: "#f59e0b", listen_color: "#38bdf8", speak_color: "#ef4444", think_color: "#eab308", eye_w: 150, eye_h: 88, eye_radius: 10, eye_gap: 34, glow_level: 65 }
+    { style: 4, bg_color: "#05070d", idle_color: "#f59e0b", listen_color: "#38bdf8", speak_color: "#ef4444", think_color: "#eab308", eye_w: 150, eye_h: 88, eye_radius: 10, eye_gap: 34, glow_level: 65 },
+    { style: 5, bg_color: "#ffe3cc", idle_color: "#10b981", listen_color: "#34d399", speak_color: "#22c55e", think_color: "#a3e635", eye_w: 144, eye_h: 152, eye_radius: 72, eye_gap: 36, glow_level: 25 },
+    { style: 6, bg_color: "#ffe3cc", idle_color: "#10b981", listen_color: "#34d399", speak_color: "#22c55e", think_color: "#a3e635", eye_w: 122, eye_h: 140, eye_radius: 61, eye_gap: 24, glow_level: 25 }
   ];
   let eyPreviewMode = "idle";
 
@@ -397,7 +399,10 @@
       show_top_bar: $("ey-bar").checked,
       show_subtitle: $("ey-sub").checked,
       show_voice_fx: $("ey-vfx").checked,
-      idle_return_sec: normIdleSec($("ey-idle-sec").value)
+      idle_return_sec: normIdleSec($("ey-idle-sec").value),
+      mood_cycle_enabled: $("ey-mood-cycle").checked,
+      ambient_audio_enabled: $("ey-amb-audio").checked,
+      ambient_sensitivity: parseInt($("ey-amb-sens").value, 10) || 55
     };
   }
 
@@ -419,6 +424,9 @@
     if (c.show_subtitle !== undefined) $("ey-sub").checked = !!c.show_subtitle;
     if (c.show_voice_fx !== undefined) $("ey-vfx").checked = !!c.show_voice_fx;
     if (c.idle_return_sec !== undefined) $("ey-idle-sec").value = c.idle_return_sec;
+    if (c.mood_cycle_enabled !== undefined) $("ey-mood-cycle").checked = !!c.mood_cycle_enabled;
+    if (c.ambient_audio_enabled !== undefined) $("ey-amb-audio").checked = !!c.ambient_audio_enabled;
+    if (c.ambient_sensitivity !== undefined) $("ey-amb-sens").value = c.ambient_sensitivity;
     updateEyesPreview();
   }
 
@@ -441,14 +449,29 @@
     $("ey-gap-v").textContent = c.eye_gap;
     $("ey-glow-v").textContent = c.glow_level;
     $("ey-idle-sec-v").textContent = c.idle_return_sec === 0 ? "Tắt" : (c.idle_return_sec + "s");
+    $("ey-amb-sens-v").textContent = c.ambient_sensitivity;
     document.querySelectorAll(".preset-btn").forEach((b) => b.classList.toggle("active", parseInt(b.dataset.st, 10) === c.style));
 
     const cv = $("ey-cv");
     const ctx = cv.getContext("2d");
     const W = 240, H = 240;
+    const isWxrdie = (c.style === 5 || c.style === 6);
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = c.bg_color;
-    ctx.fillRect(0, 0, W, H);
+    if (isWxrdie) {
+      // Luminous 3D spherical porcelain-peach face glow + rosy cheek blush
+      const fg = ctx.createRadialGradient(96, 72, 12, 120, 120, 145);
+      fg.addColorStop(0, "#fff8f1");
+      fg.addColorStop(0.55, c.bg_color);
+      fg.addColorStop(1, "#f2b894");
+      ctx.fillStyle = fg;
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "rgba(255,142,155,0.28)";
+      ctx.beginPath(); ctx.arc(48, 134, 28, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(192, 134, 28, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.fillStyle = c.bg_color;
+      ctx.fillRect(0, 0, W, H);
+    }
 
     if (c.show_top_bar) {
       ctx.fillStyle = "rgba(15,23,42,0.55)";
@@ -468,15 +491,25 @@
     let r = c.eye_radius * 0.5;
     if (c.style === 3) r = Math.min(w, h) / 2;
     if (c.style === 4) r = Math.min(r, 8);
-    const cy = 112;
-    const xs = [120 - gap / 2 - w, 120 + gap / 2];
+    const cy = isWxrdie ? 90 : 112;
+    const eyeSpecs = (c.style === 6)
+      ? [
+          { x: 120 - 34 - 5 - 56, y: cy - 33 + 2, w: 56, h: 66 },
+          { x: 120 - 30,          y: cy - 35 - 2, w: 60, h: 70 },
+          { x: 120 + 30 + 5,      y: cy - 33 + 2, w: 56, h: 66 }
+        ]
+      : [
+          { x: 120 - gap / 2 - w, y: cy - h / 2, w, h },
+          { x: 120 + gap / 2,     y: cy - h / 2, w, h }
+        ];
 
-    xs.forEach((x) => {
-      const y = cy - h / 2;
+    eyeSpecs.forEach((sp) => {
+      const { x, y, w: ew, h: eh } = sp;
+      let er = isWxrdie ? Math.min(ew, eh) / 2 : r;
       ctx.save();
       ctx.shadowColor = col;
       ctx.shadowBlur = c.glow_level * 0.24;
-      rrPath(ctx, x, y, w, h, r);
+      rrPath(ctx, x, y, ew, eh, er);
       if (c.style === 2) {
         ctx.fillStyle = c.bg_color;
         ctx.fill();
@@ -485,38 +518,103 @@
         ctx.stroke();
         ctx.shadowBlur = 0;
         ctx.fillStyle = col;
-        rrPath(ctx, x + w * 0.2, cy - 2.5, w * 0.6, 5, 2.5);
+        rrPath(ctx, x + ew * 0.2, cy - 2.5, ew * 0.6, 5, 2.5);
         ctx.fill();
+      } else if (isWxrdie) {
+        const sg = ctx.createRadialGradient(x + ew * 0.42, y + eh * 0.42, 4, x + ew * 0.5, y + eh * 0.5, Math.max(ew, eh) * 0.55);
+        sg.addColorStop(0, "#ffffff");
+        sg.addColorStop(0.7, "#f8fbff");
+        sg.addColorStop(1, "#cbe0f5");
+        ctx.fillStyle = sg;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#5c3828";
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        const ir = Math.min(ew, eh) * 0.33;
+        const ecx = x + ew * 0.5;
+        const ecy = y + eh * 0.5 + 1;
+        const ig = ctx.createLinearGradient(ecx, ecy - ir, ecx, ecy + ir);
+        ig.addColorStop(0, "#065f46");
+        ig.addColorStop(0.42, col);
+        ig.addColorStop(0.8, "#4ade80");
+        ig.addColorStop(1, "#d9f99d");
+        ctx.fillStyle = ig;
+        ctx.beginPath(); ctx.arc(ecx, ecy, ir, 0, Math.PI * 2); ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#064e3b";
+        ctx.stroke();
+        ctx.fillStyle = "#090d0b";
+        ctx.beginPath(); ctx.arc(ecx, ecy, ir * 0.48, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.95)";
+        ctx.beginPath(); ctx.ellipse(ecx - ir * 0.36, ecy - ir * 0.36, Math.max(3, ir * 0.28), Math.max(2, ir * 0.2), -0.45, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.78)";
+        ctx.beginPath(); ctx.arc(ecx + ir * 0.32, ecy + ir * 0.32, Math.max(1.6, ir * 0.13), 0, Math.PI * 2); ctx.fill();
       } else {
         ctx.fillStyle = col;
         ctx.fill();
         ctx.shadowBlur = 0;
         if (c.style === 0) {
           ctx.fillStyle = "rgba(255,255,255,0.85)";
-          ctx.beginPath(); ctx.ellipse(x + w * 0.3, y + h * 0.26, w * 0.14, h * 0.11, -0.3, 0, Math.PI * 2); ctx.fill();
-          ctx.beginPath(); ctx.arc(x + w * 0.48, y + h * 0.42, Math.max(2, w * 0.055), 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.ellipse(x + ew * 0.3, y + eh * 0.26, ew * 0.14, eh * 0.11, -0.3, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(x + ew * 0.48, y + eh * 0.42, Math.max(2, ew * 0.055), 0, Math.PI * 2); ctx.fill();
         } else if (c.style === 1) {
           ctx.fillStyle = "#0f172a";
-          ctx.beginPath(); ctx.ellipse(x + w * 0.5, y + h * 0.54, w * 0.27, h * 0.27, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.ellipse(x + ew * 0.5, y + eh * 0.54, ew * 0.27, eh * 0.27, 0, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = "#fff";
-          ctx.beginPath(); ctx.arc(x + w * 0.36, y + h * 0.34, Math.max(3, w * 0.12), 0, Math.PI * 2); ctx.fill();
-          ctx.beginPath(); ctx.arc(x + w * 0.62, y + h * 0.66, Math.max(2, w * 0.06), 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(x + ew * 0.36, y + eh * 0.34, Math.max(3, ew * 0.12), 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(x + ew * 0.62, y + eh * 0.66, Math.max(2, ew * 0.06), 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = "rgba(244,114,182,0.35)";
-          rrPath(ctx, x + w * 0.15, y + h + 4, w * 0.7, 7, 3.5);
+          rrPath(ctx, x + ew * 0.15, y + eh + 4, ew * 0.7, 7, 3.5);
           ctx.fill();
         } else if (c.style === 3) {
           ctx.fillStyle = "rgba(255,255,255,0.45)";
-          ctx.beginPath(); ctx.arc(x + w * 0.35, y + h * 0.28, Math.max(2, w * 0.09), 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(x + ew * 0.35, y + eh * 0.28, Math.max(2, ew * 0.09), 0, Math.PI * 2); ctx.fill();
         } else if (c.style === 4) {
           ctx.fillStyle = "rgba(255,255,255,0.8)";
-          rrPath(ctx, x + w * 0.12, cy - h * 0.1, w * 0.76, h * 0.2, 3);
+          rrPath(ctx, x + ew * 0.12, cy - eh * 0.1, ew * 0.76, eh * 0.2, 3);
           ctx.fill();
         }
       }
       ctx.restore();
     });
 
-    if (c.show_voice_fx) {
+    if (isWxrdie) {
+      // 3D clay nose
+      ctx.save();
+      ctx.fillStyle = "rgba(160,105,70,0.35)";
+      ctx.strokeStyle = "rgba(90,55,35,0.45)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.ellipse(120, 126, 8.5, 6, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+
+      const mw = eyPreviewMode === "speak" ? 104 : 96;
+      const mh = eyPreviewMode === "speak" ? 34 : 26;
+      const mx = 120 - mw / 2;
+      const my = 160 - mh / 2;
+      ctx.save();
+      rrPath(ctx, mx, my, mw, mh, 12);
+      ctx.fillStyle = "#120a07";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#2a1a12";
+      ctx.stroke();
+      ctx.clip();
+      if (eyPreviewMode === "speak") {
+        ctx.fillStyle = "#f43f5e";
+        ctx.beginPath(); ctx.ellipse(120, my + mh, 20, 10, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = "#fffdf7";
+      for (let i = 0; i < 5; i++) {
+        rrPath(ctx, mx + 9 + i * 16, my, 13, 8, 2);
+        ctx.fill();
+      }
+      [0, 1, 3, 4].forEach((slot) => {
+        rrPath(ctx, mx + 9 + slot * 16, my + mh - 7, 13, 8, 2);
+        ctx.fill();
+      });
+      ctx.restore();
+    } else if (c.show_voice_fx) {
       ctx.fillStyle = col;
       ctx.globalAlpha = 0.7;
       for (let i = -3; i <= 3; i++) {

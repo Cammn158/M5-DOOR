@@ -87,6 +87,12 @@ struct EyesConfig {
     uint16_t idle_return_sec; // 0=never, 5..120
 };
 
+struct EyesAmbientConfig {
+    bool mood_cycle_enabled;
+    bool ambient_audio_enabled;
+    uint8_t ambient_sensitivity;  // 1..100, default 55
+};
+
 struct RelayConfig {
     int gpio_num;
     uint8_t active_level;
@@ -216,6 +222,9 @@ esp_err_t door_set_display_audio(int brightness, int volume);
 void door_get_default_eyes_config(EyesConfig* out);
 esp_err_t door_get_eyes_config(EyesConfig* out);
 esp_err_t door_set_eyes_config(const EyesConfig* in);
+void door_get_default_eyes_ambient_config(EyesAmbientConfig* out);
+esp_err_t door_get_eyes_ambient_config(EyesAmbientConfig* out);
+esp_err_t door_set_eyes_ambient_config(const EyesAmbientConfig* in);
 esp_err_t door_set_member_pin(const char* new_pin);
 esp_err_t door_set_admin_password(const char* new_pass);
 esp_err_t door_set_rate_limit(uint8_t max_attempts, uint16_t lockout_sec);

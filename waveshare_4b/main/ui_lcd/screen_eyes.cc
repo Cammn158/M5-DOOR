@@ -10,6 +10,8 @@
 #include "ui_lcd_bridge.h"
 #include "ui_lcd_internal.h"
 #include "vn_font_16.h"
+#include "wxrdie_3d_assets.h"
+#include "xiaozhi/ambient_audio_observer.h"
 
 namespace {
 
@@ -24,8 +26,18 @@ constexpr uint8_t kStyleKawaii = 1;
 constexpr uint8_t kStyleCyberNeon = 2;
 constexpr uint8_t kStyleMinimal = 3;
 constexpr uint8_t kStyleMecha = 4;
+constexpr uint8_t kStyleWxrdie = 5;
+constexpr uint8_t kStyleWxrdie3 = 6;
+constexpr uint8_t kStyleMax = kStyleWxrdie3;
+
+inline bool is_wxrdie_style(uint8_t style) {
+    return style == kStyleWxrdie || style == kStyleWxrdie3;
+}
 
 constexpr int kEyeCenterY = 214;
+constexpr int kWxrdieEyeCenterY = 178;
+constexpr int kWxrdieNoseCenterY = 255;
+constexpr int kWxrdieMouthCenterY = 332;
 constexpr int kEqBarCount = 5;
 constexpr int kEqBarW = 12;
 constexpr int kEqBarGap = 10;
@@ -45,48 +57,104 @@ struct ObjGeomCache {
 
 struct EyeParts {
     lv_obj_t* body = nullptr;
+    lv_obj_t* img_sclera = nullptr;
+    lv_obj_t* img_iris = nullptr;
+    lv_obj_t* img_prop = nullptr;
+    lv_obj_t* iris = nullptr;
     lv_obj_t* pupil = nullptr;
     lv_obj_t* shine1 = nullptr;
     lv_obj_t* shine2 = nullptr;
+    lv_obj_t* fx_lbl = nullptr;
+    lv_obj_t* heart_l = nullptr;
+    lv_obj_t* heart_r = nullptr;
+    lv_obj_t* heart_m = nullptr;
+    lv_obj_t* heart_b = nullptr;
     lv_obj_t* lid_top = nullptr;
     lv_obj_t* lid_bot = nullptr;
     lv_obj_t* blush = nullptr;
+    lv_obj_t* tear = nullptr;
     ObjGeomCache body_g;
+    ObjGeomCache img_sclera_g;
+    ObjGeomCache img_iris_g;
+    ObjGeomCache img_prop_g;
+    ObjGeomCache iris_g;
     ObjGeomCache pupil_g;
     ObjGeomCache shine1_g;
     ObjGeomCache shine2_g;
+    ObjGeomCache heart_l_g;
+    ObjGeomCache heart_r_g;
+    ObjGeomCache heart_m_g;
+    ObjGeomCache heart_b_g;
     ObjGeomCache lid_top_g;
     ObjGeomCache lid_bot_g;
     ObjGeomCache blush_g;
+    ObjGeomCache tear_g;
     int last_radius = -1;
+    const void* last_iris_src = nullptr;
+    const void* last_prop_src = nullptr;
+};
+
+constexpr int kWxrdieTopTeeth = 5;
+constexpr int kWxrdieBotTeeth = 4;
+
+struct WxrdieMouth {
+    lv_obj_t* cavity = nullptr;
+    lv_obj_t* tongue = nullptr;
+    lv_obj_t* teeth_top[kWxrdieTopTeeth] = {};
+    lv_obj_t* teeth_bot[kWxrdieBotTeeth] = {};
+    ObjGeomCache cavity_g;
+    ObjGeomCache tongue_g;
+    ObjGeomCache top_g[kWxrdieTopTeeth];
+    ObjGeomCache bot_g[kWxrdieBotTeeth];
+    int last_radius = -1;
+    uint32_t last_border_hex = 0xFFFFFFFFU;
+    uint32_t last_tooth_hex = 0xFFFFFFFFU;
 };
 
 EyesConfig make_default_config() {
     EyesConfig cfg = {};
-    cfg.style = kStyleVector;
-    cfg.bg_color = 0x030712;
-    cfg.idle_color = 0x38BDF8;
-    cfg.listen_color = 0x22D3EE;
-    cfg.speak_color = 0x38BDF8;
-    cfg.think_color = 0xA78BFA;
-    cfg.eye_w = 122;
-    cfg.eye_h = 148;
-    cfg.eye_radius = 38;
-    cfg.eye_gap = 54;
-    cfg.glow_level = 35;
+    cfg.style = kStyleWxrdie;
+    cfg.bg_color = 0xFFE3CC;
+    cfg.idle_color = 0x10B981;
+    cfg.listen_color = 0x34D399;
+    cfg.speak_color = 0x22C55E;
+    cfg.think_color = 0xA3E635;
+    cfg.eye_w = 144;
+    cfg.eye_h = 152;
+    cfg.eye_radius = 72;
+    cfg.eye_gap = 36;
+    cfg.glow_level = 25;
     cfg.blink_enabled = true;
     cfg.gaze_enabled = true;
     cfg.show_top_bar = true;
     cfg.show_subtitle = true;
     cfg.show_voice_fx = true;
-    cfg.idle_return_sec = 15;
+    cfg.idle_return_sec = 30;
     return cfg;
 }
 
+wxrdie3d::Assets s_3d;
 lv_obj_t* s_root = nullptr;
+lv_obj_t* s_nose_3d_img = nullptr;
+ObjGeomCache s_nose_3d_g;
+const void* s_last_nose_src = nullptr;
+lv_obj_t* s_cheek_l = nullptr;
+lv_obj_t* s_cheek_r = nullptr;
+lv_obj_t* s_hair_img = nullptr;
+lv_obj_t* s_pacifier_img = nullptr;
+ObjGeomCache s_pacifier_g;
+lv_obj_t* s_sub_pill = nullptr;
 lv_obj_t* s_halo = nullptr;
+lv_obj_t* s_nose = nullptr;
+ObjGeomCache s_nose_g;
+uint32_t s_nose_bg_hex = 0xFFFFFFFFU;
 EyeParts s_eye_l;
+EyeParts s_eye_m;
 EyeParts s_eye_r;
+WxrdieMouth s_mouth;
+
+bool s_wink_left_eye = false;
+uint8_t s_mouth_poke_cycle = 0;
 lv_obj_t* s_eq_bars[kEqBarCount] = {};
 ObjGeomCache s_eq_g[kEqBarCount];
 uint32_t s_eq_color[kEqBarCount] = {0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFFU};
@@ -102,17 +170,35 @@ lv_obj_t* s_lbl_abort = nullptr;
 lv_timer_t* s_anim_timer = nullptr;
 lv_timer_t* s_single_tap_timer = nullptr;
 
+enum class EmotionSource : uint8_t {
+    None = 0,
+    IdleMood = 1,
+    AmbientAudio = 2,
+    HardOverride = 3,
+};
+
 EyesConfig s_cfg = make_default_config();
+EyesAmbientConfig s_amb_cfg = {true, true, 55};
 XiaozhiState s_xz_state = XiaozhiState::Idle;
 XiaozhiState s_prev_xz_state = XiaozhiState::Idle;
 XiaozhiEmotion s_emotion = XiaozhiEmotion::Neutral;
+EmotionSource s_emotion_src = EmotionSource::None;
 int64_t s_emotion_until_ms = 0;
+
+int64_t s_next_mood_ms = 0;
+int64_t s_amb_spike_cd_ms = 0;
+int64_t s_amb_speech_cd_ms = 0;
+int64_t s_amb_loud_cd_ms = 0;
+bool s_amb_sleep_active = false;
+bool s_amb_loud_alt = false;
+uint8_t s_amb_beat_energy = 0;
 
 bool s_style_dirty = true;
 uint32_t s_applied_eye_hex = 0xFFFFFFFFU;
 uint8_t s_applied_style = 0xFFU;
 uint8_t s_applied_glow = 0xFFU;
 uint32_t s_applied_bg_hex = 0xFFFFFFFFU;
+XiaozhiEmotion s_applied_emotion = XiaozhiEmotion::Neutral;
 
 ObjGeomCache s_halo_g;
 uint32_t s_halo_color = 0xFFFFFFFFU;
@@ -148,6 +234,49 @@ int64_t s_blink_start_ms = 0;
 int64_t s_next_gaze_ms = 0;
 uint8_t s_think_step = 0;
 uint32_t s_frame_cnt = 0;
+
+// Smooth 30fps interpolation state for buttery emotion & speech transitions
+struct SmoothAnimState {
+    bool initialized = false;
+    float wl = 138.0f, wr = 138.0f;
+    float hl = 152.0f, hr = 152.0f;
+    float tl_l = 0.0f, tl_r = 0.0f;
+    float bl_l = 0.0f, bl_r = 0.0f;
+    float iris_pct = 68.0f;
+    float pupil_pct = 56.0f;
+    float mw = 196.0f, mh = 52.0f;
+    float mx = 0.0f, my = static_cast<float>(kWxrdieMouthCenterY);
+    float bg_r = 242.0f, bg_g = 198.0f, bg_b = 160.0f;
+};
+SmoothAnimState s_anim;
+
+inline float lerpf(float cur, float target, float alpha) {
+    float diff = target - cur;
+    if (std::fabs(diff) < 0.35f) return target;
+    return cur + diff * alpha;
+}
+
+uint32_t pack_rgb(float r, float g, float b) {
+    uint32_t ri = static_cast<uint32_t>(std::clamp(static_cast<int>(r + 0.5f), 0, 255));
+    uint32_t gi = static_cast<uint32_t>(std::clamp(static_cast<int>(g + 0.5f), 0, 255));
+    uint32_t bi = static_cast<uint32_t>(std::clamp(static_cast<int>(b + 0.5f), 0, 255));
+    return (ri << 16) | (gi << 8) | bi;
+}
+
+uint32_t target_face_bg_hex(uint8_t style, uint32_t cfg_bg, XiaozhiEmotion emo) {
+    if (!is_wxrdie_style(style)) return cfg_bg;
+    if (emo == XiaozhiEmotion::Angry) return 0xEA4C3B;   // Luminous coral-ruby devil skin
+    if (emo == XiaozhiEmotion::Loving) return 0xFFD6DC;  // Luminous rosy porcelain skin
+    if (emo == XiaozhiEmotion::Sad) return 0xE2D9D5;     // Soft misty porcelain skin
+    return cfg_bg;
+}
+
+uint32_t darken_hex(uint32_t hex, uint32_t pct) {
+    uint32_t r = ((hex >> 16) & 0xFFU) * pct / 100U;
+    uint32_t g = ((hex >> 8) & 0xFFU) * pct / 100U;
+    uint32_t b = (hex & 0xFFU) * pct / 100U;
+    return (r << 16) | (g << 8) | b;
+}
 
 int64_t now_ms() { return esp_timer_get_time() / 1000LL; }
 
@@ -217,7 +346,18 @@ bool is_light_bg(uint32_t bg_hex) {
 }
 
 void apply_chrome_contrast(uint32_t bg_hex) {
+    const bool wx3d = is_wxrdie_style(s_cfg.style) && s_3d.ready;
     const bool light = is_light_bg(bg_hex);
+    if (wx3d) {
+        // Top HUD sits cleanly on the dark 3D vinyl dreadlocks crown; bottom text sits inside translucent dark pill
+        if (s_lbl_clock) lv_obj_set_style_text_color(s_lbl_clock, lv_color_hex(0xF8FAFC), 0);
+        if (s_lbl_badge) lv_obj_set_style_text_color(s_lbl_badge, lv_color_hex(0xA7F3D0), 0);
+        if (s_lbl_hint)  lv_obj_set_style_text_color(s_lbl_hint,  lv_color_hex(0x7C4A32), 0);
+        if (s_lbl_sub) {
+            lv_obj_set_style_text_color(s_lbl_sub, lv_color_hex(s_now_playing ? 0x6EE7B7U : 0xFFFBEBU), 0);
+        }
+        return;
+    }
     if (s_lbl_clock) lv_obj_set_style_text_color(s_lbl_clock, lv_color_hex(light ? 0x334155 : 0x64748B), 0);
     if (s_lbl_badge) lv_obj_set_style_text_color(s_lbl_badge, lv_color_hex(light ? 0x334155 : 0x64748B), 0);
     if (s_lbl_hint)  lv_obj_set_style_text_color(s_lbl_hint,  lv_color_hex(light ? 0x475569 : 0x475569), 0);
@@ -232,10 +372,22 @@ void sync_chrome_visibility() {
     set_visible(s_lbl_clock, s_cfg.show_top_bar);
     set_visible(s_lbl_badge, s_cfg.show_top_bar);
 
+    const bool wx3d = is_wxrdie_style(s_cfg.style) && s_3d.ready;
     const bool speaking = (s_xz_state == XiaozhiState::Speaking);
-    set_visible(s_lbl_sub, s_cfg.show_subtitle);
+    const int64_t idle_ms = (s_xz_state == XiaozhiState::Idle && s_idle_since_ms > 0)
+                                ? (now_ms() - s_idle_since_ms)
+                                : 0;
+    const bool zen_hide = wx3d && (s_xz_state == XiaozhiState::Idle) &&
+                          !s_last_act_pending && !s_has_custom_sub && (idle_ms > 15000LL);
+
+    const bool show_sub = s_cfg.show_subtitle && !zen_hide;
+    set_visible(s_sub_pill, wx3d && show_sub);
+    set_visible(s_lbl_sub, show_sub);
     set_visible(s_btn_abort, speaking);
-    set_visible(s_lbl_hint, s_cfg.show_subtitle && !speaking);
+    set_visible(s_lbl_hint, s_cfg.show_subtitle && !speaking && (!wx3d || idle_ms < 10000LL));
+    if (s_lbl_sub) {
+        lv_obj_align(s_lbl_sub, LV_ALIGN_BOTTOM_MID, 0, wx3d ? -25 : -56);
+    }
 }
 
 bool detect_now_playing_text(const char* subtitle, char* out_title, size_t out_len) {
@@ -309,18 +461,55 @@ void single_tap_timer_cb(lv_timer_t* /*t*/) {
     xiaozhi_toggle_chat();
 }
 
-void trigger_playful_eye_reaction() {
+void trigger_playful_eye_reaction(lv_coord_t tap_x, lv_coord_t tap_y) {
+    s_idle_since_ms = now_ms();
+    if (is_wxrdie_style(s_cfg.style)) {
+        // 1. Nose poke zone (IMG_3337 grumpy scowl!)
+        if (tap_x >= 195 && tap_x <= 285 && tap_y >= 224 && tap_y <= 286) {
+            screen_eyes_test_emotion(XiaozhiEmotion::Angry, 2200);
+            if (s_lbl_sub) {
+                s_has_custom_sub = true;
+                lv_label_set_text(s_lbl_sub, "Á! Đừng bóp mũi tui!");
+                sync_chrome_visibility();
+            }
+            board_audio_play_tone(587, 55);
+            return;
+        }
+        // 2. Mouth poke zone -> cycle 3D Jelly Heart, 3D Emerald $$, 3D Lime Pacifier
+        if (tap_y > 286 && tap_y <= 390) {
+            static constexpr XiaozhiEmotion kMouthCycle[3] = {
+                XiaozhiEmotion::Loving,
+                XiaozhiEmotion::Happy,
+                XiaozhiEmotion::Sleepy,
+            };
+            XiaozhiEmotion pick = kMouthCycle[s_mouth_poke_cycle % 3U];
+            ++s_mouth_poke_cycle;
+            screen_eyes_test_emotion(pick, 3200);
+            board_audio_play_tone(1175, 45);
+            return;
+        }
+        // 3. Left / Right eye poke -> wink that specific eye!
+        s_wink_left_eye = (tap_x < 240);
+        screen_eyes_test_emotion(XiaozhiEmotion::Winking, 2200);
+        board_audio_play_tone(1046, 45);
+        return;
+    }
+
     static constexpr XiaozhiEmotion kPlayful[3] = {
         XiaozhiEmotion::Happy,
         XiaozhiEmotion::Winking,
         XiaozhiEmotion::Laughing,
     };
+    s_wink_left_eye = false;
     XiaozhiEmotion pick = kPlayful[esp_random() % 3U];
     screen_eyes_test_emotion(pick, 2200);
     board_audio_play_tone(1046, 45);
 }
 
 bool point_in_eye_zone(lv_coord_t x, lv_coord_t y) {
+    if (is_wxrdie_style(s_cfg.style)) {
+        return (x >= 32 && x <= 448 && y >= 72 && y <= 390);
+    }
     return (x >= 36 && x <= 444 && y >= 84 && y <= 324);
 }
 
@@ -328,6 +517,18 @@ void on_root_event(lv_event_t* e) {
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED) {
         ui_lcd_note_user_touch();
+        ambient_audio_notify_activity();
+        s_idle_since_ms = now_ms();
+        if (s_amb_sleep_active && s_emotion_src == EmotionSource::AmbientAudio) {
+            s_amb_sleep_active = false;
+            s_emotion = XiaozhiEmotion::Neutral;
+            s_emotion_src = EmotionSource::None;
+            s_emotion_until_ms = 0;
+        }
+        if (s_has_custom_sub && s_xz_state == XiaozhiState::Idle && !s_now_playing) {
+            s_has_custom_sub = false;
+        }
+        sync_chrome_visibility();
         s_touch_down = true;
         s_touch_swiped = false;
         s_touch_moved = false;
@@ -338,12 +539,20 @@ void on_root_event(lv_event_t* e) {
             lv_indev_get_point(indev, &pt);
             s_press_x = pt.x;
             s_press_y = pt.y;
+            if (s_cfg.gaze_enabled) {
+                s_target_gaze_x = std::clamp((static_cast<float>(pt.x) - 240.0f) * 0.11f, -22.0f, 22.0f);
+                s_target_gaze_y = std::clamp((static_cast<float>(pt.y) - 185.0f) * 0.08f, -14.0f, 16.0f);
+            }
         }
     } else if (code == LV_EVENT_PRESSING) {
         if (!s_touch_down || s_touch_swiped) return;
         lv_point_t pt = {};
         if (lv_indev_t* indev = lv_indev_get_act()) {
             lv_indev_get_point(indev, &pt);
+            if (s_cfg.gaze_enabled) {
+                s_target_gaze_x = std::clamp((static_cast<float>(pt.x) - 240.0f) * 0.11f, -22.0f, 22.0f);
+                s_target_gaze_y = std::clamp((static_cast<float>(pt.y) - 185.0f) * 0.08f, -14.0f, 16.0f);
+            }
             int dx = static_cast<int>(pt.x) - static_cast<int>(s_press_x);
             int dy = static_cast<int>(pt.y) - static_cast<int>(s_press_y);
             if (dx < 0) dx = -dx;
@@ -380,6 +589,8 @@ void on_root_event(lv_event_t* e) {
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         const bool was_down = s_touch_down;
         s_touch_down = false;
+        s_target_gaze_x = 0.0f;
+        s_target_gaze_y = 0.0f;
         if (s_ptt_started) {
             s_ptt_started = false;
             xiaozhi_on_touch_release();
@@ -392,7 +603,7 @@ void on_root_event(lv_event_t* e) {
                 if (s_last_eye_tap_ms > 0 && (t_ms - s_last_eye_tap_ms) <= kDoubleTapWindowMs) {
                     cancel_single_tap_timer();
                     s_last_eye_tap_ms = 0;
-                    trigger_playful_eye_reaction();
+                    trigger_playful_eye_reaction(s_press_x, s_press_y);
                 } else {
                     s_last_eye_tap_ms = t_ms;
                     cancel_single_tap_timer();
@@ -448,17 +659,66 @@ uint32_t pick_eye_color(XiaozhiState st, XiaozhiEmotion emo) {
 int style_border_width(uint8_t style) {
     if (style == kStyleCyberNeon) return 11;
     if (style == kStyleMecha) return 4;
+    if (is_wxrdie_style(style)) return 5;
     return 0;
 }
 
-void apply_eye_theme(EyeParts& eye, uint8_t style, uint32_t eye_hex, uint32_t bg_hex, uint8_t glow) {
+void set_eye_visible(EyeParts& eye, bool visible) {
+    set_visible(eye.body, visible);
+    if (!visible) {
+        set_visible(eye.img_sclera, false);
+        set_visible(eye.img_iris, false);
+        set_visible(eye.img_prop, false);
+        set_visible(eye.iris, false);
+        set_visible(eye.pupil, false);
+        set_visible(eye.shine1, false);
+        set_visible(eye.shine2, false);
+        set_visible(eye.fx_lbl, false);
+        set_visible(eye.heart_l, false);
+        set_visible(eye.heart_r, false);
+        set_visible(eye.heart_m, false);
+        set_visible(eye.heart_b, false);
+        set_visible(eye.lid_top, false);
+        set_visible(eye.lid_bot, false);
+        set_visible(eye.blush, false);
+        set_visible(eye.tear, false);
+    }
+}
+
+void apply_eye_theme(EyeParts& eye, uint8_t style, uint32_t eye_hex, uint32_t bg_hex, uint8_t glow,
+                     XiaozhiEmotion emo = XiaozhiEmotion::Neutral) {
     lv_color_t eye_col = lv_color_hex(eye_hex);
     lv_color_t bg_col = lv_color_hex(bg_hex);
+    const bool wx3d = is_wxrdie_style(style) && s_3d.ready;
 
-    lv_obj_set_style_bg_color(eye.lid_top, bg_col, 0);
-    lv_obj_set_style_bg_color(eye.lid_bot, bg_col, 0);
+    if (is_wxrdie_style(style)) {
+        const bool angry = (emo == XiaozhiEmotion::Angry);
+        uint32_t lid_top_col = angry ? 0xF87171 : 0xFFF0E4;
+        uint32_t lid_bot_col = angry ? 0xDC2626 : 0xEEB391;
+        uint32_t lid_line = angry ? 0x7F1D1D : 0x6B3E28;
+        lv_obj_set_style_bg_color(eye.lid_top, lv_color_hex(lid_top_col), 0);
+        lv_obj_set_style_bg_grad_color(eye.lid_top, lv_color_hex(lid_bot_col), 0);
+        lv_obj_set_style_bg_grad_dir(eye.lid_top, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_border_width(eye.lid_top, 2, 0);
+        lv_obj_set_style_border_color(eye.lid_top, lv_color_hex(lid_line), 0);
+        lv_obj_set_style_border_opa(eye.lid_top, LV_OPA_70, 0);
 
-    int border_w = style_border_width(style);
+        lv_obj_set_style_bg_color(eye.lid_bot, lv_color_hex(lid_top_col), 0);
+        lv_obj_set_style_bg_grad_color(eye.lid_bot, lv_color_hex(lid_bot_col), 0);
+        lv_obj_set_style_bg_grad_dir(eye.lid_bot, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_border_width(eye.lid_bot, 2, 0);
+        lv_obj_set_style_border_color(eye.lid_bot, lv_color_hex(lid_line), 0);
+        lv_obj_set_style_border_opa(eye.lid_bot, LV_OPA_70, 0);
+    } else {
+        lv_obj_set_style_bg_color(eye.lid_top, bg_col, 0);
+        lv_obj_set_style_bg_grad_dir(eye.lid_top, LV_GRAD_DIR_NONE, 0);
+        lv_obj_set_style_border_width(eye.lid_top, 0, 0);
+        lv_obj_set_style_bg_color(eye.lid_bot, bg_col, 0);
+        lv_obj_set_style_bg_grad_dir(eye.lid_bot, LV_GRAD_DIR_NONE, 0);
+        lv_obj_set_style_border_width(eye.lid_bot, 0, 0);
+    }
+
+    int border_w = wx3d ? 0 : style_border_width(style);
     lv_obj_set_style_border_width(eye.body, border_w, 0);
     lv_obj_set_style_border_color(eye.body, eye_col, 0);
     lv_obj_set_style_border_opa(eye.body, LV_OPA_COVER, 0);
@@ -466,10 +726,13 @@ void apply_eye_theme(EyeParts& eye, uint8_t style, uint32_t eye_hex, uint32_t bg
     // Use O(1) outline glow instead of CPU-heavy LVGL software shadow blur
     int outline_w = 0;
     lv_opa_t outline_opa = LV_OPA_TRANSP;
-    if (glow > 0) {
+    if (glow > 0 && !wx3d) {
         if (style == kStyleCyberNeon) {
             outline_w = std::min(5, std::max(2, (static_cast<int>(glow) * 5) / 100));
             outline_opa = static_cast<lv_opa_t>((static_cast<int>(glow) * 140) / 100);
+        } else if (is_wxrdie_style(style)) {
+            outline_w = std::min(5, std::max(2, (static_cast<int>(glow) * 5) / 100));
+            outline_opa = static_cast<lv_opa_t>((static_cast<int>(glow) * 130) / 100);
         } else if (style == kStyleMinimal) {
             outline_w = std::min(3, (static_cast<int>(glow) * 3) / 100);
             outline_opa = static_cast<lv_opa_t>((static_cast<int>(glow) * 80) / 100);
@@ -488,6 +751,74 @@ void apply_eye_theme(EyeParts& eye, uint8_t style, uint32_t eye_hex, uint32_t bg
     lv_obj_set_style_outline_pad(eye.body, 2, 0);
 
     switch (style) {
+        case kStyleWxrdie:
+        case kStyleWxrdie3: {
+            if (wx3d) {
+                lv_obj_set_style_bg_opa(eye.body, LV_OPA_TRANSP, 0);
+                lv_obj_set_style_radius(eye.lid_top, (emo == XiaozhiEmotion::Angry) ? 10 : 28, 0);
+                lv_obj_set_style_radius(eye.lid_bot, 48, 0);
+                break;
+            }
+            const bool angry = (emo == XiaozhiEmotion::Angry);
+            const bool money = (emo == XiaozhiEmotion::Happy);
+            const bool loving = (emo == XiaozhiEmotion::Loving);
+            const bool cool = (emo == XiaozhiEmotion::Cool);
+
+            // Bright crisp 3D vinyl sclera with dark socket outline so eyes pop on light skin bg
+            uint32_t sclera_hex = 0xFFFDF8;
+            uint32_t socket_hex = 0x2A1A12;
+            if (angry) {
+                sclera_hex = 0xFFF5E6;
+                socket_hex = 0x7F1D1D;
+            } else if (money) {
+                sclera_hex = 0x0A2411;
+                socket_hex = 0x15803D;
+            } else if (loving) {
+                sclera_hex = 0xFFF1F2;
+                socket_hex = 0xBE123C;
+            }
+
+            lv_obj_set_style_bg_color(eye.body, lv_color_hex(sclera_hex), 0);
+            lv_obj_set_style_bg_opa(eye.body, LV_OPA_COVER, 0);
+            lv_obj_set_style_border_color(eye.body, lv_color_hex(socket_hex), 0);
+
+            // 2-tone toxic/acid green iris (or fiery crimson/amber in Angry, bright lime in Cool)
+            uint32_t iris_fill = angry ? 0xDC2626 : (cool ? 0x84CC16 : eye_hex);
+            uint32_t iris_ring = angry ? 0xFB923C : (cool ? 0xD9F99D : 0xA3E635);
+            if (emo == XiaozhiEmotion::Sad || emo == XiaozhiEmotion::Sleepy) {
+                iris_fill = 0x16A34A;
+                iris_ring = 0x86EFAC;
+            }
+            if (eye.iris) {
+                lv_obj_set_style_bg_color(eye.iris, lv_color_hex(iris_fill), 0);
+                lv_obj_set_style_bg_opa(eye.iris, LV_OPA_COVER, 0);
+                lv_obj_set_style_border_width(eye.iris, 7, 0);
+                lv_obj_set_style_border_color(eye.iris, lv_color_hex(iris_ring), 0);
+                lv_obj_set_style_border_opa(eye.iris, LV_OPA_COVER, 0);
+                lv_obj_set_style_radius(eye.iris, LV_RADIUS_CIRCLE, 0);
+            }
+
+            lv_obj_set_style_bg_color(eye.pupil, lv_color_hex(0x0A0807), 0);
+            lv_obj_set_style_bg_opa(eye.pupil, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(eye.pupil, LV_RADIUS_CIRCLE, 0);
+
+            lv_obj_set_style_bg_color(eye.shine1, lv_color_hex(0xFFFFFF), 0);
+            lv_obj_set_style_bg_opa(eye.shine1, LV_OPA_90, 0);
+            lv_obj_set_style_radius(eye.shine1, LV_RADIUS_CIRCLE, 0);
+
+            lv_obj_set_style_bg_color(eye.shine2, lv_color_hex(0xFFFFFF), 0);
+            lv_obj_set_style_bg_opa(eye.shine2, LV_OPA_70, 0);
+            lv_obj_set_style_radius(eye.shine2, LV_RADIUS_CIRCLE, 0);
+
+            if (eye.fx_lbl) {
+                lv_obj_set_style_text_color(eye.fx_lbl, lv_color_hex(0x4ADE80), 0);
+            }
+
+            lv_obj_set_style_radius(eye.lid_top, angry ? 8 : 20, 0);
+            lv_obj_set_style_radius(eye.lid_bot, 48, 0);
+            break;
+        }
+
         case kStyleKawaii:
             lv_obj_set_style_bg_color(eye.body, eye_col, 0);
             lv_obj_set_style_bg_opa(eye.body, LV_OPA_COVER, 0);
@@ -560,7 +891,8 @@ void apply_eye_theme(EyeParts& eye, uint8_t style, uint32_t eye_hex, uint32_t bg
 }
 
 void layout_single_eye(EyeParts& eye, bool is_left, int cx, int cy, int w, int h,
-                       int top_lid, int bot_lid, int gx, int gy, uint8_t amp, bool show_blush) {
+                       int top_lid, int bot_lid, int gx, int gy, uint8_t amp, bool show_blush,
+                       int iris_pct = 68, int pupil_pct = 56) {
     const uint8_t style = s_cfg.style;
     const int border_w = style_border_width(style);
     const int min_dim = std::min(w, h);
@@ -572,13 +904,16 @@ void layout_single_eye(EyeParts& eye, bool is_left, int cx, int cy, int w, int h
         radius = std::clamp(static_cast<int>(s_cfg.eye_radius), 2, 10);
     } else if (style == kStyleKawaii) {
         radius = std::min(std::max(static_cast<int>(s_cfg.eye_radius), (min_dim * 42) / 100), min_dim / 2);
+    } else if (is_wxrdie_style(style)) {
+        radius = min_dim / 2;
     }
 
-    int body_gx = (style == kStyleKawaii) ? (gx / 2) : gx;
-    int body_gy = (style == kStyleKawaii) ? (gy / 2) : gy;
+    int body_gx = (style == kStyleKawaii || is_wxrdie_style(style)) ? (gx / 3) : gx;
+    int body_gy = (style == kStyleKawaii || is_wxrdie_style(style)) ? (gy / 3) : gy;
     int ex = std::clamp(cx - w / 2 + body_gx, 6, 474 - w);
     int ey = std::clamp(cy - h / 2 + body_gy, 42, 376 - h);
 
+    set_visible(eye.body, true);
     set_geom(eye.body, eye.body_g, ex, ey, w, h);
     if (radius != eye.last_radius) {
         lv_obj_set_style_radius(eye.body, radius, 0);
@@ -589,7 +924,206 @@ void layout_single_eye(EyeParts& eye, bool is_left, int cx, int cy, int w, int h
     const int inner_h = std::max(0, h - 2 * border_w);
     const bool open_enough = (h > 44 && top_lid < (h * 55) / 100);
 
-    if (style == kStyleKawaii) {
+    if (!is_wxrdie_style(style)) {
+        set_visible(eye.img_sclera, false);
+        set_visible(eye.img_iris, false);
+        set_visible(eye.img_prop, false);
+        set_visible(eye.iris, false);
+        set_visible(eye.fx_lbl, false);
+        set_visible(eye.heart_l, false);
+        set_visible(eye.heart_r, false);
+        set_visible(eye.heart_m, false);
+        set_visible(eye.heart_b, false);
+        set_visible(eye.tear, false);
+    }
+
+    if (is_wxrdie_style(style)) {
+        const bool wx3d = s_3d.ready;
+        const bool money = (s_emotion == XiaozhiEmotion::Happy);
+        const bool loving = (s_emotion == XiaozhiEmotion::Loving);
+        const bool sad = (s_emotion == XiaozhiEmotion::Sad || s_xz_state == XiaozhiState::Error);
+        const bool angry = (s_emotion == XiaozhiEmotion::Angry);
+
+        if (wx3d) {
+            set_visible(eye.iris, false);
+            set_visible(eye.pupil, false);
+            set_visible(eye.shine1, false);
+            set_visible(eye.shine2, false);
+            set_visible(eye.fx_lbl, false);
+            set_visible(eye.heart_l, false);
+            set_visible(eye.heart_r, false);
+            set_visible(eye.heart_m, false);
+            set_visible(eye.heart_b, false);
+            set_visible(eye.blush, false);  // Subsurface cheek blush is already raytraced on 3D face
+
+            if ((loving || money) && open_enough) {
+                // Free-standing 3D Jelly Heart (IMG_3332) or 3D Emerald '$' (IMG_3344) floating directly on 3D face!
+                set_visible(eye.body, false);
+                set_visible(eye.img_sclera, false);
+                set_visible(eye.img_iris, false);
+                const lv_img_dsc_t* prop = loving ? &s_3d.heart : &s_3d.dollar;
+                if (eye.img_prop) {
+                    if (eye.last_prop_src != prop) {
+                        lv_img_set_src(eye.img_prop, prop);
+                        eye.last_prop_src = prop;
+                    }
+                    int beat = loving ? static_cast<int>(3.0f * std::sinf(static_cast<float>(s_frame_cnt) * 0.20f)) : 0;
+                    int pw = static_cast<int>(prop->header.w);
+                    int ph = static_cast<int>(prop->header.h);
+                    set_visible(eye.img_prop, true);
+                    set_geom(eye.img_prop, eye.img_prop_g,
+                             cx - pw / 2 + gx / 3,
+                             cy - ph / 2 + gy / 3 - beat,
+                             pw, ph);
+                }
+                top_lid = 0;
+                bot_lid = 0;
+            } else {
+                set_visible(eye.img_prop, false);
+                set_visible(eye.body, true);
+                if (eye.img_sclera) {
+                    int sw = static_cast<int>(s_3d.sclera.header.w);
+                    int sh = static_cast<int>(s_3d.sclera.header.h);
+                    set_visible(eye.img_sclera, true);
+                    set_geom(eye.img_sclera, eye.img_sclera_g, (w - sw) / 2, (h - sh) / 2, sw, sh);
+                }
+                if (eye.img_iris && h > 30) {
+                    const lv_img_dsc_t* isrc = angry ? &s_3d.iris_ruby : &s_3d.iris_emerald;
+                    if (eye.last_iris_src != isrc) {
+                        lv_img_set_src(eye.img_iris, isrc);
+                        eye.last_iris_src = isrc;
+                    }
+                    int iw = static_cast<int>(isrc->header.w);
+                    int ih = static_cast<int>(isrc->header.h);
+                    int max_dx = std::max(0, (w - iw) / 2 - 4);
+                    int max_dy = std::max(0, (h - ih) / 2 - 4);
+                    int ix = (w - iw) / 2 + std::clamp((gx * 82) / 100, -max_dx, max_dx);
+                    int iy = (h - ih) / 2 + 2 + std::clamp((gy * 82) / 100, -max_dy, max_dy);
+                    set_visible(eye.img_iris, true);
+                    set_geom(eye.img_iris, eye.img_iris_g, ix, iy, iw, ih);
+                } else {
+                    set_visible(eye.img_iris, false);
+                }
+            }
+
+            if (sad && eye.tear) {
+                int drop_anim = static_cast<int>((s_frame_cnt * 2U) % 38U);
+                int tx = is_left ? (ex + 12) : (ex + w - 30);
+                int ty = std::min(340, ey + h - 12);
+                set_visible(eye.tear, true);
+                set_geom(eye.tear, eye.tear_g, tx, ty, 18, 64 + (drop_anim / 2));
+            } else {
+                set_visible(eye.tear, false);
+            }
+        } else if (money && open_enough) {
+            // IMG_3344: glowing green $$ eyes
+            set_visible(eye.iris, false);
+            set_visible(eye.pupil, false);
+            set_visible(eye.shine1, false);
+            set_visible(eye.shine2, false);
+            set_visible(eye.heart_l, false);
+            set_visible(eye.heart_r, false);
+            set_visible(eye.heart_m, false);
+            set_visible(eye.heart_b, false);
+            if (eye.fx_lbl) {
+                set_visible(eye.fx_lbl, true);
+                lv_obj_align(eye.fx_lbl, LV_ALIGN_CENTER, gx / 4, gy / 4);
+            }
+        } else if (loving && open_enough) {
+            // IMG_3332: glossy red heart eyes (zero-rotation 4-part clay heart)
+            set_visible(eye.iris, false);
+            set_visible(eye.pupil, false);
+            set_visible(eye.fx_lbl, false);
+            int hs = std::clamp(std::min(inner_w, inner_h) * 68 / 100, 42, 86);
+            int hcx = inner_w / 2 + std::clamp(gx / 3, -10, 10);
+            int hcy = inner_h / 2 + std::clamp(gy / 3, -8, 8);
+            int lobe = (hs * 52) / 100;
+            int top_y = hcy - (hs * 44) / 100;
+            set_visible(eye.heart_l, true);
+            set_geom(eye.heart_l, eye.heart_l_g, hcx - lobe + 4, top_y, lobe, lobe);
+            set_visible(eye.heart_r, true);
+            set_geom(eye.heart_r, eye.heart_r_g, hcx - 4, top_y, lobe, lobe);
+            int mw = (hs * 76) / 100;
+            int mh = (hs * 34) / 100;
+            set_visible(eye.heart_m, true);
+            set_geom(eye.heart_m, eye.heart_m_g, hcx - mw / 2, top_y + (lobe * 52) / 100, mw, mh);
+            int bw = (hs * 42) / 100;
+            int bh = (hs * 30) / 100;
+            set_visible(eye.heart_b, true);
+            set_geom(eye.heart_b, eye.heart_b_g, hcx - bw / 2, top_y + (lobe * 86) / 100, bw, bh);
+
+            int s1 = std::clamp(lobe / 3, 10, 18);
+            set_visible(eye.shine1, true);
+            set_geom(eye.shine1, eye.shine1_g, hcx - lobe + 10, top_y + 6, s1, s1);
+            set_visible(eye.shine2, false);
+        } else if (h > 36 && inner_w > 28) {
+            // Iconic THE WXRDIE big glossy 2-tone neon green iris + deep black pupil
+            set_visible(eye.fx_lbl, false);
+            set_visible(eye.heart_l, false);
+            set_visible(eye.heart_r, false);
+            set_visible(eye.heart_m, false);
+            set_visible(eye.heart_b, false);
+
+            int iris_d = std::clamp((std::min(inner_w, inner_h) * iris_pct) / 100, 32, 98);
+            int max_dx = std::max(0, (inner_w - iris_d) / 2 - 2);
+            int max_dy = std::max(0, (inner_h - iris_d) / 2 - 2);
+            int ix = (inner_w - iris_d) / 2 + std::clamp((gx * 72) / 100, -max_dx, max_dx);
+            int iy = (inner_h - iris_d) / 2 + std::clamp((gy * 72) / 100, -max_dy, max_dy);
+            set_visible(eye.iris, true);
+            set_geom(eye.iris, eye.iris_g, ix, iy, iris_d, iris_d);
+
+            int pd = std::max(14, (iris_d * pupil_pct) / 100);
+            int px = ix + (iris_d - pd) / 2;
+            int py = iy + (iris_d - pd) / 2;
+            set_visible(eye.pupil, true);
+            set_geom(eye.pupil, eye.pupil_g, px, py, pd, pd);
+
+            if (open_enough) {
+                int s1 = std::clamp(iris_d / 4, 12, 24);
+                int s2 = std::clamp(s1 * 45 / 100, 6, 11);
+                set_visible(eye.shine1, true);
+                set_geom(eye.shine1, eye.shine1_g,
+                         ix + std::max(4, iris_d / 6), iy + std::max(4, iris_d / 6), s1, s1);
+                set_visible(eye.shine2, true);
+                set_geom(eye.shine2, eye.shine2_g,
+                         ix + iris_d - s2 - std::max(6, iris_d / 5),
+                         iy + iris_d - s2 - std::max(6, iris_d / 5), s2, s2);
+            } else {
+                set_visible(eye.shine1, false);
+                set_visible(eye.shine2, false);
+            }
+        } else {
+            set_visible(eye.iris, false);
+            set_visible(eye.pupil, false);
+            set_visible(eye.shine1, false);
+            set_visible(eye.shine2, false);
+            set_visible(eye.fx_lbl, false);
+            set_visible(eye.heart_l, false);
+            set_visible(eye.heart_r, false);
+            set_visible(eye.heart_m, false);
+            set_visible(eye.heart_b, false);
+        }
+
+        if (show_blush) {
+            int bx = is_left ? std::max(8, ex - 2) : std::min(480 - 46, ex + w - 36);
+            int by = std::min(360, ey + h + 4);
+            set_visible(eye.blush, true);
+            set_pos_cached(eye.blush, eye.blush_g, bx, by);
+        } else {
+            set_visible(eye.blush, false);
+        }
+
+        // IMG_3350: smooth streaming blue tears when Sad
+        if (sad && eye.tear) {
+            int drop_anim = static_cast<int>((s_frame_cnt * 2U) % 36U);
+            int tx = ex + w / 2 - 8;
+            int ty = std::min(358, ey + h - 4 + (drop_anim / 2));
+            set_visible(eye.tear, true);
+            set_geom(eye.tear, eye.tear_g, tx, ty, 16, 24 + (drop_anim / 3));
+        } else {
+            set_visible(eye.tear, false);
+        }
+    } else if (style == kStyleKawaii) {
         if (h > 36 && inner_w > 24) {
             int pw = std::max(24, (inner_w * 54) / 100);
             int ph = std::max(24, (inner_h * 56) / 100);
@@ -726,6 +1260,282 @@ void layout_single_eye(EyeParts& eye, bool is_left, int cx, int cy, int w, int h
     }
 }
 
+void layout_wxrdie_mouth(bool visible, XiaozhiState st, XiaozhiEmotion emo, uint8_t amp, int gx, bool snap = false) {
+    if (!s_mouth.cavity) return;
+    if (!visible) {
+        set_visible(s_mouth.cavity, false);
+        set_visible(s_pacifier_img, false);
+        return;
+    }
+
+    uint32_t focus_rem = 0;
+    const bool focus_on = ui_lcd_get_focus_state(&focus_rem);
+    const bool use_pacifier = s_3d.ready &&
+                              (st == XiaozhiState::Idle) &&
+                              (emo == XiaozhiEmotion::Sleepy ||
+                               (emo == XiaozhiEmotion::Neutral && (focus_on || ui_lcd_is_night_mode())));
+    if (use_pacifier && s_pacifier_img) {
+        set_visible(s_mouth.cavity, false);
+        int pw = static_cast<int>(s_3d.pacifier.header.w);
+        int ph = static_cast<int>(s_3d.pacifier.header.h);
+        int bob = static_cast<int>(2.0f * std::sinf(static_cast<float>(s_frame_cnt) * 0.11f));
+        set_visible(s_pacifier_img, true);
+        set_geom(s_pacifier_img, s_pacifier_g,
+                 240 - pw / 2 + gx / 5,
+                 kWxrdieMouthCenterY - ph / 2 + 6 + bob,
+                 pw, ph);
+        return;
+    }
+    set_visible(s_pacifier_img, false);
+
+    // Subtle idle breathing pulse
+    int breath = (st == XiaozhiState::Idle && emo == XiaozhiEmotion::Neutral)
+                     ? static_cast<int>(2.5f * std::sinf(static_cast<float>(s_frame_cnt) * 0.08f))
+                     : 0;
+
+    int target_mw = 198;
+    int target_mh = 54 + breath;
+    int target_mx = std::clamp(gx / 4, -8, 8);
+    int target_my = kWxrdieMouthCenterY;
+    int mrad = 26;
+    bool show_top_teeth = true;
+    bool show_bot_teeth = true;
+    bool show_tongue = false;
+    bool gap_tooth = true;  // Iconic missing bottom tooth like IMG_3335
+    uint32_t border_hex = 0x2A1A12;
+    uint32_t tooth_hex = 0xFFFDF7;
+
+    if (st == XiaozhiState::Speaking) {
+        int open = 34 + (static_cast<int>(amp) * 46) / 100;
+        target_mw = 182 + (static_cast<int>(amp) * 34) / 100;
+        target_mh = std::clamp(open, 34, 80);
+        mrad = std::min(target_mh / 2, 32);
+        show_tongue = (amp >= 28);
+    } else if (st == XiaozhiState::Listening) {
+        target_mw = 166;
+        target_mh = 42;
+        mrad = 21;
+        show_bot_teeth = false;
+    } else if (st == XiaozhiState::Thinking) {
+        target_mw = 128;
+        target_mh = 26;
+        mrad = 13;
+        target_mx += 14;
+        show_bot_teeth = false;
+    }
+
+    switch (emo) {
+        case XiaozhiEmotion::Happy:
+            target_mw = 224;
+            target_mh = 68 + static_cast<int>(s_amb_beat_energy / 8U);
+            mrad = 32;
+            show_top_teeth = true;
+            show_bot_teeth = true;
+            show_tongue = true;
+            border_hex = 0x166534;
+            break;
+        case XiaozhiEmotion::Laughing: {
+            int bounce = static_cast<int>(5.0f * std::sinf(static_cast<float>(s_frame_cnt) * 0.45f)) +
+                         static_cast<int>(s_amb_beat_energy / 7U);
+            target_mw = 232;
+            target_mh = 72 + bounce;
+            mrad = 34;
+            show_top_teeth = true;
+            show_bot_teeth = true;
+            show_tongue = true;
+            border_hex = 0x2A1A12;
+            break;
+        }
+        case XiaozhiEmotion::Angry:
+            // IMG_3346: wide fiery devil grin with yellowish fangs
+            target_mw = 234;
+            target_mh = 68;
+            mrad = 24;
+            show_top_teeth = true;
+            show_bot_teeth = true;
+            show_tongue = false;
+            gap_tooth = false;
+            border_hex = 0x7F1D1D;
+            tooth_hex = 0xFDE68A;
+            break;
+        case XiaozhiEmotion::Loving:
+            target_mw = 148;
+            target_mh = 44;
+            mrad = 22;
+            show_top_teeth = true;
+            show_bot_teeth = false;
+            show_tongue = true;
+            border_hex = 0x9F1239;
+            break;
+        case XiaozhiEmotion::Winking:
+            target_mw = 176;
+            target_mh = 48;
+            target_mx += 14;
+            mrad = 24;
+            show_top_teeth = true;
+            show_bot_teeth = true;
+            show_tongue = false;
+            break;
+        case XiaozhiEmotion::Surprised:
+            target_mw = 72;
+            target_mh = 70;
+            mrad = 35;
+            show_top_teeth = false;
+            show_bot_teeth = false;
+            show_tongue = true;
+            break;
+        case XiaozhiEmotion::Thinking:
+            target_mw = 122;
+            target_mh = 26;
+            target_mx += 18;
+            mrad = 13;
+            show_top_teeth = true;
+            show_bot_teeth = false;
+            show_tongue = false;
+            break;
+        case XiaozhiEmotion::Sad:
+            target_mw = 132;
+            target_mh = 26;
+            target_my += 10;
+            mrad = 13;
+            show_top_teeth = true;
+            show_bot_teeth = false;
+            show_tongue = false;
+            border_hex = 0x334155;
+            break;
+        case XiaozhiEmotion::Sleepy:
+            target_mw = 80;
+            target_mh = 36;
+            mrad = 18;
+            show_top_teeth = false;
+            show_bot_teeth = false;
+            show_tongue = false;
+            break;
+        case XiaozhiEmotion::Confused:
+            target_mw = 136;
+            target_mh = 28;
+            target_mx -= 16;
+            mrad = 14;
+            show_top_teeth = true;
+            show_bot_teeth = false;
+            show_tongue = false;
+            break;
+        case XiaozhiEmotion::Cool:
+            target_mw = 186;
+            target_mh = 40;
+            target_mx += 10;
+            mrad = 20;
+            show_top_teeth = true;
+            show_bot_teeth = false;
+            show_tongue = false;
+            break;
+        default:
+            break;
+    }
+
+    if (snap || !s_anim.initialized) {
+        s_anim.mw = static_cast<float>(target_mw);
+        s_anim.mh = static_cast<float>(target_mh);
+        s_anim.mx = static_cast<float>(target_mx);
+        s_anim.my = static_cast<float>(target_my);
+    } else {
+        const float m_alpha = (st == XiaozhiState::Speaking) ? 0.36f : 0.24f;
+        s_anim.mw = lerpf(s_anim.mw, static_cast<float>(target_mw), m_alpha);
+        s_anim.mh = lerpf(s_anim.mh, static_cast<float>(target_mh), m_alpha);
+        s_anim.mx = lerpf(s_anim.mx, static_cast<float>(target_mx), 0.22f);
+        s_anim.my = lerpf(s_anim.my, static_cast<float>(target_my), 0.22f);
+    }
+
+    int mw = std::clamp(static_cast<int>(s_anim.mw + 0.5f), 52, 260);
+    int mh = std::clamp(static_cast<int>(s_anim.mh + 0.5f), 22, 86);
+    int mx_ofs = static_cast<int>(s_anim.mx + 0.5f);
+    int my = static_cast<int>(s_anim.my + 0.5f);
+    mrad = std::min(mrad, mh / 2);
+
+    set_visible(s_mouth.cavity, true);
+    int cx = 240 - mw / 2 + mx_ofs;
+    int cy = my - mh / 2;
+    set_geom(s_mouth.cavity, s_mouth.cavity_g, cx, cy, mw, mh);
+
+    if (mrad != s_mouth.last_radius) {
+        lv_obj_set_style_radius(s_mouth.cavity, mrad, 0);
+        s_mouth.last_radius = mrad;
+    }
+    if (border_hex != s_mouth.last_border_hex) {
+        lv_obj_set_style_border_color(s_mouth.cavity, lv_color_hex(border_hex), 0);
+        s_mouth.last_border_hex = border_hex;
+    }
+
+    const int inner_w = std::max(0, mw - 8);
+    const int inner_h = std::max(0, mh - 8);
+    const bool need_tooth_col = (tooth_hex != s_mouth.last_tooth_hex);
+    if (need_tooth_col) {
+        s_mouth.last_tooth_hex = tooth_hex;
+    }
+
+    // Tongue peeking inside cavity
+    if (show_tongue && inner_h >= 24 && s_mouth.tongue) {
+        int tw = std::clamp((inner_w * 46) / 100, 32, 92);
+        int th = std::clamp((inner_h * 48) / 100, 14, 30);
+        set_visible(s_mouth.tongue, true);
+        set_geom(s_mouth.tongue, s_mouth.tongue_g, (inner_w - tw) / 2, inner_h - th + 4, tw, th);
+    } else {
+        set_visible(s_mouth.tongue, false);
+    }
+
+    // Top row of teeth (5 blocky/vinyl teeth like THE WXRDIE art)
+    const int pad_x = 12;
+    const int span_w = std::max(20, inner_w - pad_x * 2);
+    if (show_top_teeth && inner_h >= 16) {
+        const int gap_px = 4;
+        const int tw = std::max(10, (span_w - gap_px * (kWxrdieTopTeeth - 1)) / kWxrdieTopTeeth);
+        const int th = std::clamp(inner_h * 34 / 100, 10, 20);
+        const int total_w = tw * kWxrdieTopTeeth + gap_px * (kWxrdieTopTeeth - 1);
+        const int start_x = (inner_w - total_w) / 2;
+        for (int i = 0; i < kWxrdieTopTeeth; ++i) {
+            lv_obj_t* t = s_mouth.teeth_top[i];
+            if (!t) continue;
+            if (need_tooth_col) {
+                const bool fang = (tooth_hex == 0xFDE68A);
+                lv_obj_set_style_bg_color(t, lv_color_hex(fang ? 0xFEF9C3 : 0xFFFFFF), 0);
+                lv_obj_set_style_bg_grad_color(t, lv_color_hex(fang ? 0xFACC15 : 0xDBEAFE), 0);
+            }
+            set_visible(t, true);
+            set_geom(t, s_mouth.top_g[i], start_x + i * (tw + gap_px), -2, tw, th);
+        }
+    } else {
+        for (int i = 0; i < kWxrdieTopTeeth; ++i) {
+            set_visible(s_mouth.teeth_top[i], false);
+        }
+    }
+
+    // Bottom row of teeth (4 teeth across 5 slots, leaving slot 2 missing when gap_tooth=true like IMG_3335!)
+    if (show_bot_teeth && inner_h >= 34) {
+        const int slots = gap_tooth ? 5 : kWxrdieBotTeeth;
+        const int gap_px = 4;
+        const int tw = std::max(10, (span_w - gap_px * (slots - 1)) / slots);
+        const int th = std::clamp(inner_h * 30 / 100, 9, 18);
+        const int total_w = tw * slots + gap_px * (slots - 1);
+        const int start_x = (inner_w - total_w) / 2;
+        for (int i = 0; i < kWxrdieBotTeeth; ++i) {
+            lv_obj_t* t = s_mouth.teeth_bot[i];
+            if (!t) continue;
+            if (need_tooth_col) {
+                const bool fang = (tooth_hex == 0xFDE68A);
+                lv_obj_set_style_bg_color(t, lv_color_hex(fang ? 0xFEF9C3 : 0xFFFFFF), 0);
+                lv_obj_set_style_bg_grad_color(t, lv_color_hex(fang ? 0xFACC15 : 0xDBEAFE), 0);
+            }
+            int slot_idx = (gap_tooth && i >= 2) ? (i + 1) : i;
+            set_visible(t, true);
+            set_geom(t, s_mouth.bot_g[i], start_x + slot_idx * (tw + gap_px), inner_h - th + 2, tw, th);
+        }
+    } else {
+        for (int i = 0; i < kWxrdieBotTeeth; ++i) {
+            set_visible(s_mouth.teeth_bot[i], false);
+        }
+    }
+}
+
 void anim_tick_cb(lv_timer_t* /*t*/) {
     if (!s_root || lv_scr_act() != s_root) return;
     const int64_t t_ms = now_ms();
@@ -742,7 +1552,138 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
 
     if (s_emotion != XiaozhiEmotion::Neutral && s_emotion_until_ms > 0 && t_ms >= s_emotion_until_ms) {
         s_emotion = XiaozhiEmotion::Neutral;
+        s_emotion_src = EmotionSource::None;
         s_emotion_until_ms = 0;
+        s_amb_sleep_active = false;
+    }
+
+    // Priority State Machine:
+    // (1) Hard Overrides: DoorUiEvent > XiaozhiState != Idle > Focus/Night Pacifier > User Poke / Admin Test
+    // (2) Ambient Acoustic Reaction (Idle only, with cooldown/hysteresis)
+    // (3) Weighted Idle Mood Cycling (6-12s natural transitions)
+    uint32_t amb_focus_rem = 0;
+    const bool focus_on = ui_lcd_get_focus_state(&amb_focus_rem);
+    const bool night_on = ui_lcd_is_night_mode();
+    const bool ambient_allowed = (s_xz_state == XiaozhiState::Idle) && !focus_on && !night_on;
+    ambient_audio_set_suppressed(!ambient_allowed || !s_amb_cfg.ambient_audio_enabled);
+
+    if (!ambient_allowed) {
+        s_amb_beat_energy = 0;
+        if (s_emotion_src == EmotionSource::IdleMood || s_emotion_src == EmotionSource::AmbientAudio) {
+            s_emotion = XiaozhiEmotion::Neutral;
+            s_emotion_src = EmotionSource::None;
+            s_emotion_until_ms = 0;
+            s_amb_sleep_active = false;
+        }
+    } else if (s_emotion_src != EmotionSource::HardOverride && !s_touch_down) {
+        // Tier 2: Ambient Acoustic Reaction
+        if (s_amb_cfg.ambient_audio_enabled) {
+            AmbientAudioSnapshot snap{};
+            ambient_audio_get_snapshot(&snap);
+            s_amb_beat_energy = (snap.event_flags & kAmbientFlagMusicBeat) ? snap.beat_energy : 0U;
+
+            // Wake up from LongSilence Sleepy as soon as sound returns
+            if (s_amb_sleep_active && !(snap.event_flags & kAmbientFlagLongSilence)) {
+                s_amb_sleep_active = false;
+                if (s_emotion_src == EmotionSource::AmbientAudio && s_emotion == XiaozhiEmotion::Sleepy) {
+                    s_emotion = XiaozhiEmotion::Neutral;
+                    s_emotion_src = EmotionSource::None;
+                    s_emotion_until_ms = 0;
+                }
+            }
+
+            if ((snap.event_flags & kAmbientFlagSpike) && t_ms >= s_amb_spike_cd_ms) {
+                s_emotion = XiaozhiEmotion::Surprised;
+                s_emotion_src = EmotionSource::AmbientAudio;
+                s_emotion_until_ms = t_ms + 1800;
+                s_amb_spike_cd_ms = t_ms + 4000;
+                s_amb_sleep_active = false;
+            } else if ((snap.event_flags & kAmbientFlagLoudNoise) && t_ms >= s_amb_loud_cd_ms &&
+                       !(s_emotion_src == EmotionSource::AmbientAudio && s_emotion == XiaozhiEmotion::Surprised)) {
+                s_emotion = s_amb_loud_alt ? XiaozhiEmotion::Angry : XiaozhiEmotion::Confused;
+                s_amb_loud_alt = !s_amb_loud_alt;
+                s_emotion_src = EmotionSource::AmbientAudio;
+                s_emotion_until_ms = t_ms + 2500;
+                s_amb_loud_cd_ms = t_ms + 12000;
+                s_amb_sleep_active = false;
+            } else if ((snap.event_flags & kAmbientFlagMusicBeat) &&
+                       !(s_emotion_src == EmotionSource::AmbientAudio &&
+                         (s_emotion == XiaozhiEmotion::Surprised || s_emotion == XiaozhiEmotion::Confused ||
+                          s_emotion == XiaozhiEmotion::Angry))) {
+                if (s_emotion_src != EmotionSource::AmbientAudio ||
+                    (s_emotion != XiaozhiEmotion::Laughing && s_emotion != XiaozhiEmotion::Happy)) {
+                    s_emotion = ((esp_random() & 1U) == 0U) ? XiaozhiEmotion::Laughing : XiaozhiEmotion::Happy;
+                }
+                s_emotion_src = EmotionSource::AmbientAudio;
+                s_emotion_until_ms = t_ms + 2000;
+                s_amb_sleep_active = false;
+            } else if ((snap.event_flags & kAmbientFlagSpeechChatter) && t_ms >= s_amb_speech_cd_ms &&
+                       s_emotion_src != EmotionSource::AmbientAudio) {
+                s_emotion = XiaozhiEmotion::Thinking;
+                s_emotion_src = EmotionSource::AmbientAudio;
+                s_emotion_until_ms = t_ms + 2500;
+                s_amb_speech_cd_ms = t_ms + 7000;
+                s_amb_sleep_active = false;
+            } else if ((snap.event_flags & kAmbientFlagLongSilence) &&
+                       s_emotion_src != EmotionSource::AmbientAudio) {
+                s_emotion = XiaozhiEmotion::Sleepy;
+                s_emotion_src = EmotionSource::AmbientAudio;
+                s_emotion_until_ms = 0;  // Hold until sound or touch
+                s_amb_sleep_active = true;
+            }
+        } else {
+            s_amb_beat_energy = 0;
+            if (s_emotion_src == EmotionSource::AmbientAudio) {
+                s_emotion = XiaozhiEmotion::Neutral;
+                s_emotion_src = EmotionSource::None;
+                s_emotion_until_ms = 0;
+                s_amb_sleep_active = false;
+            }
+        }
+
+        // Tier 3: Weighted Idle Mood Cycling (6-12s)
+        if (s_amb_cfg.mood_cycle_enabled && s_emotion_src != EmotionSource::AmbientAudio) {
+            if (s_next_mood_ms == 0) {
+                s_next_mood_ms = t_ms + static_cast<int64_t>(rand_range(6000, 12000));
+            } else if (t_ms >= s_next_mood_ms) {
+                const uint32_t interval_ms = rand_range(6000, 12000);
+                s_next_mood_ms = t_ms + static_cast<int64_t>(interval_ms);
+                const uint32_t r = rand_range(0, 99);
+                if (r < 45U) {
+                    s_emotion = XiaozhiEmotion::Neutral;
+                    s_emotion_src = EmotionSource::None;
+                    s_emotion_until_ms = 0;
+                } else if (r < 60U) {
+                    s_emotion = XiaozhiEmotion::Cool;
+                    s_emotion_src = EmotionSource::IdleMood;
+                    s_emotion_until_ms = t_ms + static_cast<int64_t>(rand_range(4200, 6200));
+                } else if (r < 72U) {
+                    s_wink_left_eye = ((esp_random() & 1U) != 0U);
+                    s_emotion = XiaozhiEmotion::Winking;
+                    s_emotion_src = EmotionSource::IdleMood;
+                    s_emotion_until_ms = t_ms + static_cast<int64_t>(rand_range(1800, 2600));
+                } else if (r < 82U) {
+                    s_emotion = XiaozhiEmotion::Thinking;
+                    s_emotion_src = EmotionSource::IdleMood;
+                    s_emotion_until_ms = t_ms + static_cast<int64_t>(rand_range(3800, 5600));
+                } else if (r < 92U) {
+                    s_emotion = ((esp_random() & 1U) == 0U) ? XiaozhiEmotion::Happy : XiaozhiEmotion::Laughing;
+                    s_emotion_src = EmotionSource::IdleMood;
+                    s_emotion_until_ms = t_ms + static_cast<int64_t>(rand_range(3200, 4800));
+                } else {
+                    s_emotion = XiaozhiEmotion::Loving;
+                    s_emotion_src = EmotionSource::IdleMood;
+                    s_emotion_until_ms = t_ms + static_cast<int64_t>(rand_range(3400, 5000));
+                }
+            }
+        } else if (!s_amb_cfg.mood_cycle_enabled && s_emotion_src == EmotionSource::IdleMood) {
+            s_emotion = XiaozhiEmotion::Neutral;
+            s_emotion_src = EmotionSource::None;
+            s_emotion_until_ms = 0;
+            s_next_mood_ms = 0;
+        }
+    } else {
+        s_amb_beat_energy = 0;
     }
 
     // 1. Random blinking (honors blink_enabled)
@@ -771,33 +1712,42 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         }
     }
 
-    // 2. Natural gaze (honors gaze_enabled)
+    // 2. Natural & touch-tracking gaze (honors gaze_enabled, smooth 30fps easing)
     const bool state_changed = (s_xz_state != s_prev_xz_state);
     if (!s_cfg.gaze_enabled) {
         s_target_gaze_x = 0.0f;
         s_target_gaze_y = 0.0f;
         s_gaze_x = 0.0f;
         s_gaze_y = 0.0f;
-    } else if (s_xz_state == XiaozhiState::Thinking) {
+    } else if (s_touch_down) {
+        // Real-time 3D eyeball tracking toward the user's finger!
+        s_gaze_x = lerpf(s_gaze_x, s_target_gaze_x, 0.28f);
+        s_gaze_y = lerpf(s_gaze_y, s_target_gaze_y, 0.28f);
+    } else if (s_xz_state == XiaozhiState::Thinking || s_emotion == XiaozhiEmotion::Thinking) {
         if (state_changed || t_ms >= s_next_gaze_ms) {
-            static constexpr float kThinkX[4] = {-12.0f, 0.0f, 12.0f, 0.0f};
+            static constexpr float kThinkX[4] = {-14.0f, 0.0f, 14.0f, 0.0f};
             s_think_step = state_changed ? 0 : static_cast<uint8_t>((s_think_step + 1) % 4);
             s_target_gaze_x = kThinkX[s_think_step];
             s_target_gaze_y = -16.0f;
-            s_gaze_x = s_target_gaze_x;
-            s_gaze_y = s_target_gaze_y;
-            s_next_gaze_ms = t_ms + 1200;
+            s_next_gaze_ms = t_ms + 1100;
         }
+        s_gaze_x = lerpf(s_gaze_x, s_target_gaze_x, 0.14f);
+        s_gaze_y = lerpf(s_gaze_y, s_target_gaze_y, 0.14f);
+    } else if (s_emotion == XiaozhiEmotion::Confused) {
+        s_target_gaze_x = 14.0f;
+        s_target_gaze_y = -10.0f;
+        s_gaze_x = lerpf(s_gaze_x, s_target_gaze_x, 0.16f);
+        s_gaze_y = lerpf(s_gaze_y, s_target_gaze_y, 0.16f);
     } else if (s_xz_state == XiaozhiState::Listening || s_xz_state == XiaozhiState::Speaking) {
         s_target_gaze_x = 0.0f;
         s_target_gaze_y = 0.0f;
-        s_gaze_x += (s_target_gaze_x - s_gaze_x) * 0.25f;
-        s_gaze_y += (s_target_gaze_y - s_gaze_y) * 0.25f;
+        s_gaze_x = lerpf(s_gaze_x, s_target_gaze_x, 0.18f);
+        s_gaze_y = lerpf(s_gaze_y, s_target_gaze_y, 0.18f);
     } else {
         if (state_changed) {
-            s_next_gaze_ms = t_ms + rand_range(2500, 5500);
+            s_next_gaze_ms = t_ms + rand_range(2200, 4800);
         } else if (t_ms >= s_next_gaze_ms) {
-            s_next_gaze_ms = t_ms + rand_range(2500, 5500);
+            s_next_gaze_ms = t_ms + rand_range(2200, 4800);
             int r = static_cast<int>(rand_range(0, 4));
             if (r == 0) {
                 s_target_gaze_x = -20.0f;
@@ -813,8 +1763,8 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
                 s_target_gaze_y = 0.0f;
             }
         }
-        s_gaze_x += (s_target_gaze_x - s_gaze_x) * 0.25f;
-        s_gaze_y += (s_target_gaze_y - s_gaze_y) * 0.25f;
+        s_gaze_x = lerpf(s_gaze_x, s_target_gaze_x, 0.14f);
+        s_gaze_y = lerpf(s_gaze_y, s_target_gaze_y, 0.14f);
     }
     s_prev_xz_state = s_xz_state;
 
@@ -857,43 +1807,67 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
 
     switch (s_emotion) {
         case XiaozhiEmotion::Happy:
+            if (!is_wxrdie_style(s_cfg.style)) {
+                bot_lid_l = bot_lid_r = (h_l * 45) / 100;
+            } else {
+                // Keep $$ eyes wide open so the glowing dollar signs read clearly
+                w_l = w_r = std::min(182, w_l + 6);
+                bot_lid_l = bot_lid_r = (h_l * 12) / 100;
+            }
+            break;
         case XiaozhiEmotion::Laughing:
-            bot_lid_l = bot_lid_r = (h_l * 45) / 100;
+            bot_lid_l = bot_lid_r = (h_l * 50) / 100;
             break;
         case XiaozhiEmotion::Loving:
-            w_l = w_r = std::min(182, w_l + 8);
-            bot_lid_l = bot_lid_r = (h_l * 30) / 100;
+            w_l = w_r = std::min(182, w_l + 10);
+            bot_lid_l = bot_lid_r = is_wxrdie_style(s_cfg.style) ? (h_l * 14) / 100 : (h_l * 30) / 100;
             break;
         case XiaozhiEmotion::Winking:
-            h_r = std::max(14, base_h / 8);
-            bot_lid_l = (h_l * 24) / 100;
+            if (s_wink_left_eye) {
+                h_l = std::max(14, base_h / 8);
+                bot_lid_r = (h_r * 22) / 100;
+            } else {
+                h_r = std::max(14, base_h / 8);
+                bot_lid_l = (h_l * 22) / 100;
+            }
             break;
         case XiaozhiEmotion::Surprised:
-            w_l = w_r = std::min(184, w_l + 12);
+            w_l = w_r = std::min(184, w_l + 14);
             h_l = h_r = std::min(204, h_l + 18);
             break;
+        case XiaozhiEmotion::Thinking:
+            top_lid_l = (h_l * 22) / 100;
+            top_lid_r = (h_r * 10) / 100;
+            break;
         case XiaozhiEmotion::Sleepy:
-            top_lid_l = top_lid_r = (h_l * 52) / 100;
+            top_lid_l = top_lid_r = (h_l * 56) / 100;
             break;
         case XiaozhiEmotion::Sad:
-            top_lid_l = top_lid_r = (h_l * 36) / 100;
+            top_lid_l = top_lid_r = (h_l * 38) / 100;
             break;
         case XiaozhiEmotion::Angry:
-            top_lid_l = top_lid_r = (h_l * 42) / 100;
+            top_lid_l = top_lid_r = (h_l * 44) / 100;
             break;
         case XiaozhiEmotion::Confused:
-            top_lid_l = (h_l * 28) / 100;
-            h_r = std::min(202, h_r + 10);
+            top_lid_l = (h_l * 34) / 100;
+            h_r = std::min(202, h_r + 14);
             break;
         case XiaozhiEmotion::Cool:
             top_lid_l = top_lid_r = (h_l * 38) / 100;
-            bot_lid_l = bot_lid_r = (h_l * 22) / 100;
+            bot_lid_l = bot_lid_r = (h_l * 24) / 100;
             break;
-        default:
-            if (ui_lcd_is_night_mode() && s_xz_state == XiaozhiState::Idle) {
+        default: {
+            uint32_t frem = 0;
+            const bool fon = ui_lcd_get_focus_state(&frem);
+            if (is_wxrdie_style(s_cfg.style) && s_xz_state == XiaozhiState::Idle && (fon || ui_lcd_is_night_mode())) {
+                // IMG_3349 pacifier DND pose: one eye closed plumply, the other half-lidded chill
+                top_lid_l = (h_l * 34) / 100;
+                h_r = std::max(18, base_h / 7);
+            } else if (ui_lcd_is_night_mode() && s_xz_state == XiaozhiState::Idle) {
                 top_lid_l = top_lid_r = (h_l * 26) / 100;
             }
             break;
+        }
     }
 
     if (blink_close > 0.01f) {
@@ -907,40 +1881,165 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         }
     }
 
+    // Smooth 30fps interpolation for eye geometry, lids, iris/pupil dilation, and face background color
+    const bool wxrdie = is_wxrdie_style(s_cfg.style);
+    const bool wxrdie3 = (s_cfg.style == kStyleWxrdie3);
+    const float target_iris = (s_emotion == XiaozhiEmotion::Surprised) ? 54.0f
+                            : (s_emotion == XiaozhiEmotion::Angry) ? 62.0f
+                            : 68.0f;
+    const float target_pupil = (s_emotion == XiaozhiEmotion::Surprised) ? 38.0f
+                             : (s_xz_state == XiaozhiState::Listening) ? 62.0f
+                             : (s_emotion == XiaozhiEmotion::Angry) ? 48.0f
+                             : 56.0f;
+    const uint32_t target_bg = target_face_bg_hex(s_cfg.style, s_cfg.bg_color, s_emotion);
+    const float tr = static_cast<float>((target_bg >> 16) & 0xFFU);
+    const float tg = static_cast<float>((target_bg >> 8) & 0xFFU);
+    const float tb = static_cast<float>(target_bg & 0xFFU);
+
+    if (!s_anim.initialized) {
+        s_anim.wl = static_cast<float>(w_l);
+        s_anim.wr = static_cast<float>(w_r);
+        s_anim.hl = static_cast<float>(h_l);
+        s_anim.hr = static_cast<float>(h_r);
+        s_anim.tl_l = static_cast<float>(top_lid_l);
+        s_anim.tl_r = static_cast<float>(top_lid_r);
+        s_anim.bl_l = static_cast<float>(bot_lid_l);
+        s_anim.bl_r = static_cast<float>(bot_lid_r);
+        s_anim.iris_pct = target_iris;
+        s_anim.pupil_pct = target_pupil;
+        s_anim.bg_r = tr;
+        s_anim.bg_g = tg;
+        s_anim.bg_b = tb;
+        s_anim.initialized = true;
+    } else {
+        const float h_alpha = (blink_close > 0.01f) ? 0.58f : 0.24f;
+        s_anim.wl = lerpf(s_anim.wl, static_cast<float>(w_l), 0.24f);
+        s_anim.wr = lerpf(s_anim.wr, static_cast<float>(w_r), 0.24f);
+        s_anim.hl = lerpf(s_anim.hl, static_cast<float>(h_l), h_alpha);
+        s_anim.hr = lerpf(s_anim.hr, static_cast<float>(h_r), h_alpha);
+        s_anim.tl_l = lerpf(s_anim.tl_l, static_cast<float>(top_lid_l), 0.24f);
+        s_anim.tl_r = lerpf(s_anim.tl_r, static_cast<float>(top_lid_r), 0.24f);
+        s_anim.bl_l = lerpf(s_anim.bl_l, static_cast<float>(bot_lid_l), 0.24f);
+        s_anim.bl_r = lerpf(s_anim.bl_r, static_cast<float>(bot_lid_r), 0.24f);
+        s_anim.iris_pct = lerpf(s_anim.iris_pct, target_iris, 0.20f);
+        s_anim.pupil_pct = lerpf(s_anim.pupil_pct, target_pupil, 0.20f);
+        s_anim.bg_r = lerpf(s_anim.bg_r, tr, 0.16f);
+        s_anim.bg_g = lerpf(s_anim.bg_g, tg, 0.16f);
+        s_anim.bg_b = lerpf(s_anim.bg_b, tb, 0.16f);
+    }
+
+    w_l = static_cast<int>(s_anim.wl + 0.5f);
+    w_r = static_cast<int>(s_anim.wr + 0.5f);
+    h_l = static_cast<int>(s_anim.hl + 0.5f);
+    h_r = static_cast<int>(s_anim.hr + 0.5f);
+    top_lid_l = static_cast<int>(s_anim.tl_l + 0.5f);
+    top_lid_r = static_cast<int>(s_anim.tl_r + 0.5f);
+    bot_lid_l = static_cast<int>(s_anim.bl_l + 0.5f);
+    bot_lid_r = static_cast<int>(s_anim.bl_r + 0.5f);
+    const int iris_pct = static_cast<int>(s_anim.iris_pct + 0.5f);
+    const int pupil_pct = static_cast<int>(s_anim.pupil_pct + 0.5f);
+    const uint32_t cur_bg_hex = pack_rgb(s_anim.bg_r, s_anim.bg_g, s_anim.bg_b);
+
     const uint32_t eye_hex = pick_eye_color(s_xz_state, s_emotion);
-    if (s_style_dirty || s_cfg.bg_color != s_applied_bg_hex) {
-        lv_obj_set_style_bg_color(s_root, lv_color_hex(s_cfg.bg_color), 0);
-        apply_chrome_contrast(s_cfg.bg_color);
+    const bool wx3d = wxrdie && s_3d.ready;
+
+    if (s_hair_img) {
+        set_visible(s_hair_img, wx3d);
+    }
+    if (s_cheek_l && s_cheek_r) {
+        set_visible(s_cheek_l, wx3d);
+        set_visible(s_cheek_r, wx3d);
+    }
+
+    if (s_style_dirty || cur_bg_hex != s_applied_bg_hex) {
+        if (wx3d) {
+            uint32_t top_col = (s_emotion == XiaozhiEmotion::Angry) ? 0xFF7B6B : 0xFFF7F0;
+            lv_obj_set_style_bg_color(s_root, lv_color_hex(top_col), 0);
+            lv_obj_set_style_bg_grad_color(s_root, lv_color_hex(cur_bg_hex), 0);
+            lv_obj_set_style_bg_grad_dir(s_root, LV_GRAD_DIR_VER, 0);
+        } else {
+            lv_obj_set_style_bg_color(s_root, lv_color_hex(cur_bg_hex), 0);
+            lv_obj_set_style_bg_grad_dir(s_root, LV_GRAD_DIR_NONE, 0);
+        }
+        apply_chrome_contrast(cur_bg_hex);
     }
     if (s_style_dirty || eye_hex != s_applied_eye_hex || s_cfg.style != s_applied_style ||
-        s_cfg.glow_level != s_applied_glow || s_cfg.bg_color != s_applied_bg_hex) {
-        apply_eye_theme(s_eye_l, s_cfg.style, eye_hex, s_cfg.bg_color, s_cfg.glow_level);
-        apply_eye_theme(s_eye_r, s_cfg.style, eye_hex, s_cfg.bg_color, s_cfg.glow_level);
+        s_cfg.glow_level != s_applied_glow || cur_bg_hex != s_applied_bg_hex ||
+        (wxrdie && s_emotion != s_applied_emotion)) {
+        apply_eye_theme(s_eye_l, s_cfg.style, eye_hex, cur_bg_hex, s_cfg.glow_level, s_emotion);
+        apply_eye_theme(s_eye_m, s_cfg.style, eye_hex, cur_bg_hex, s_cfg.glow_level, s_emotion);
+        apply_eye_theme(s_eye_r, s_cfg.style, eye_hex, cur_bg_hex, s_cfg.glow_level, s_emotion);
         s_applied_eye_hex = eye_hex;
         s_applied_style = s_cfg.style;
         s_applied_glow = s_cfg.glow_level;
-        s_applied_bg_hex = s_cfg.bg_color;
+        s_applied_bg_hex = cur_bg_hex;
+        s_applied_emotion = s_emotion;
         s_style_dirty = false;
     }
 
-    const bool show_blush = (s_cfg.style == kStyleKawaii) &&
+    const bool show_blush = (s_cfg.style == kStyleKawaii || wxrdie) &&
                             (s_emotion == XiaozhiEmotion::Happy ||
                              s_emotion == XiaozhiEmotion::Laughing ||
                              s_emotion == XiaozhiEmotion::Loving);
     const int gx = static_cast<int>(s_gaze_x);
     const int gy = static_cast<int>(s_gaze_y);
+    const int eye_cy = wxrdie ? kWxrdieEyeCenterY : kEyeCenterY;
 
-    layout_single_eye(s_eye_l, true, left_cx, kEyeCenterY, w_l, h_l,
-                      top_lid_l, bot_lid_l, gx, gy, static_cast<uint8_t>(eye_amp), show_blush);
-    layout_single_eye(s_eye_r, false, right_cx, kEyeCenterY, w_r, h_r,
-                      top_lid_r, bot_lid_r, gx, gy, static_cast<uint8_t>(eye_amp), show_blush);
+    if (wxrdie3) {
+        // IMG_3335 iconic 3-eye layout: center eye slightly larger & higher
+        int w3 = std::clamp(std::min(w_l, 128), 88, 128);
+        int h3 = std::clamp(std::min(h_l, 142), 14, 142);
+        int w3_m = std::min(136, w3 + 8);
+        int h3_m = (h3 < 30) ? h3 : std::min(148, h3 + 8);
+        int g3 = std::clamp(gap / 3, 6, 16);
+        int cx_m = 240;
+        int cx_l = cx_m - w3_m / 2 - g3 - w3 / 2;
+        int cx_r = cx_m + w3_m / 2 + g3 + w3 / 2;
+        layout_single_eye(s_eye_l, true, cx_l, eye_cy + 4, w3, h3,
+                          top_lid_l, bot_lid_l, gx, gy, static_cast<uint8_t>(eye_amp), false,
+                          iris_pct, pupil_pct);
+        layout_single_eye(s_eye_m, true, cx_m, eye_cy - 4, w3_m, h3_m,
+                          top_lid_l, bot_lid_l, gx, gy, static_cast<uint8_t>(eye_amp), false,
+                          iris_pct, pupil_pct);
+        layout_single_eye(s_eye_r, false, cx_r, eye_cy + 4, w3, (h_r < 30) ? h_r : h3,
+                          top_lid_r, bot_lid_r, gx, gy, static_cast<uint8_t>(eye_amp), false,
+                          iris_pct, pupil_pct);
+    } else {
+        set_eye_visible(s_eye_m, false);
+        layout_single_eye(s_eye_l, true, left_cx, eye_cy, w_l, h_l,
+                          top_lid_l, bot_lid_l, gx, gy, static_cast<uint8_t>(eye_amp), show_blush,
+                          iris_pct, pupil_pct);
+        layout_single_eye(s_eye_r, false, right_cx, eye_cy, w_r, h_r,
+                          top_lid_r, bot_lid_r, gx, gy, static_cast<uint8_t>(eye_amp), show_blush,
+                          iris_pct, pupil_pct);
+    }
+
+    // Raytraced 3D button nose centered precisely at x=240 (zero full-screen PSRAM load)
+    if (s_nose_3d_img) {
+        set_visible(s_nose_3d_img, wx3d);
+        if (wx3d) {
+            const lv_img_dsc_t* nsrc = (s_emotion == XiaozhiEmotion::Angry) ? &s_3d.nose_devil : &s_3d.nose_norm;
+            if (s_last_nose_src != nsrc) {
+                lv_img_set_src(s_nose_3d_img, nsrc);
+                s_last_nose_src = nsrc;
+            }
+            int nw = static_cast<int>(nsrc->header.w);
+            int nh = static_cast<int>(nsrc->header.h);
+            set_geom(s_nose_3d_img, s_nose_3d_g, 240 - nw / 2 + gx / 6, kWxrdieNoseCenterY - 22 + gy / 6, nw, nh);
+        }
+    }
+    if (s_nose) {
+        set_visible(s_nose, false);
+    }
+
+    layout_wxrdie_mouth(wxrdie, s_xz_state, s_emotion, amp, gx);
 
     if (s_cfg.show_voice_fx && s_xz_state == XiaozhiState::Listening) {
-        int span_w = (right_cx - left_cx) + base_w + 64;
+        int span_w = wxrdie3 ? 444 : ((right_cx - left_cx) + base_w + 64);
         int hw = std::clamp(span_w, 260, 456);
         int hh = std::clamp(base_h + 68, 150, 256);
         set_visible(s_halo, true);
-        set_geom(s_halo, s_halo_g, 240 - hw / 2, kEyeCenterY - hh / 2, hw, hh);
+        set_geom(s_halo, s_halo_g, 240 - hw / 2, eye_cy - hh / 2, hw, hh);
         if (s_halo_color != s_cfg.listen_color) {
             lv_obj_set_style_border_color(s_halo, lv_color_hex(s_cfg.listen_color), 0);
             s_halo_color = s_cfg.listen_color;
@@ -953,8 +2052,8 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         set_visible(s_halo, false);
     }
 
-    // 5-Bar Equalizer (100x32px max dirty rect, zero shadow blur)
-    const bool show_eq = s_cfg.show_voice_fx &&
+    // 5-Bar Equalizer (hidden on Wxrdie styles where the mouth animates directly with speech)
+    const bool show_eq = !wxrdie && s_cfg.show_voice_fx &&
                          (s_xz_state == XiaozhiState::Speaking ||
                           s_xz_state == XiaozhiState::Listening ||
                           s_xz_state == XiaozhiState::Thinking);
@@ -1037,12 +2136,57 @@ void create_eye_parts(lv_obj_t* parent, EyeParts& out) {
     lv_obj_set_style_shadow_width(out.body, 0, 0);
     lv_obj_clear_flag(out.body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
+    if (s_3d.ready) {
+        out.img_sclera = lv_img_create(out.body);
+        lv_img_set_src(out.img_sclera, &s_3d.sclera);
+        lv_obj_clear_flag(out.img_sclera, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(out.img_sclera, LV_OBJ_FLAG_HIDDEN);
+
+        out.img_iris = lv_img_create(out.body);
+        lv_img_set_src(out.img_iris, &s_3d.iris_emerald);
+        out.last_iris_src = &s_3d.iris_emerald;
+        lv_obj_clear_flag(out.img_iris, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(out.img_iris, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    out.iris = lv_obj_create(out.body);
+    lv_obj_set_size(out.iris, 64, 64);
+    lv_obj_set_style_radius(out.iris, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(out.iris, 7, 0);
+    lv_obj_set_style_pad_all(out.iris, 0, 0);
+    lv_obj_clear_flag(out.iris, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(out.iris, LV_OBJ_FLAG_HIDDEN);
+
     out.pupil = lv_obj_create(out.body);
     lv_obj_set_size(out.pupil, 40, 40);
     lv_obj_set_style_border_width(out.pupil, 0, 0);
     lv_obj_set_style_pad_all(out.pupil, 0, 0);
     lv_obj_clear_flag(out.pupil, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(out.pupil, LV_OBJ_FLAG_HIDDEN);
+
+    auto make_heart_part = [&](lv_coord_t rad) {
+        lv_obj_t* p = lv_obj_create(out.body);
+        lv_obj_set_size(p, 24, 24);
+        lv_obj_set_style_radius(p, rad, 0);
+        lv_obj_set_style_bg_color(p, lv_color_hex(0xEF4444), 0);
+        lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(p, 0, 0);
+        lv_obj_set_style_pad_all(p, 0, 0);
+        lv_obj_clear_flag(p, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+        return p;
+    };
+    out.heart_l = make_heart_part(LV_RADIUS_CIRCLE);
+    out.heart_r = make_heart_part(LV_RADIUS_CIRCLE);
+    out.heart_m = make_heart_part(14);
+    out.heart_b = make_heart_part(12);
+
+    out.fx_lbl = lv_label_create(out.body);
+    lv_label_set_text(out.fx_lbl, "$");
+    lv_obj_set_style_text_font(out.fx_lbl, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_color(out.fx_lbl, lv_color_hex(0x4ADE80), 0);
+    lv_obj_center(out.fx_lbl);
+    lv_obj_add_flag(out.fx_lbl, LV_OBJ_FLAG_HIDDEN);
 
     out.shine1 = lv_obj_create(out.body);
     lv_obj_set_size(out.shine1, 24, 24);
@@ -1078,6 +2222,14 @@ void create_eye_parts(lv_obj_t* parent, EyeParts& out) {
     lv_obj_clear_flag(out.lid_bot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(out.lid_bot, LV_OBJ_FLAG_HIDDEN);
 
+    if (s_3d.ready) {
+        out.img_prop = lv_img_create(parent);
+        lv_img_set_src(out.img_prop, &s_3d.heart);
+        out.last_prop_src = &s_3d.heart;
+        lv_obj_clear_flag(out.img_prop, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(out.img_prop, LV_OBJ_FLAG_HIDDEN);
+    }
+
     out.blush = lv_obj_create(parent);
     lv_obj_set_size(out.blush, 38, 14);
     lv_obj_set_style_radius(out.blush, LV_RADIUS_CIRCLE, 0);
@@ -1086,11 +2238,83 @@ void create_eye_parts(lv_obj_t* parent, EyeParts& out) {
     lv_obj_set_style_border_width(out.blush, 0, 0);
     lv_obj_clear_flag(out.blush, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(out.blush, LV_OBJ_FLAG_HIDDEN);
+
+    out.tear = lv_obj_create(parent);
+    lv_obj_set_size(out.tear, 18, 56);
+    lv_obj_set_style_radius(out.tear, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(out.tear, lv_color_hex(0xE0F2FE), 0);
+    lv_obj_set_style_bg_grad_color(out.tear, lv_color_hex(0x38BDF8), 0);
+    lv_obj_set_style_bg_grad_dir(out.tear, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(out.tear, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(out.tear, 1, 0);
+    lv_obj_set_style_border_color(out.tear, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(out.tear, LV_OPA_60, 0);
+    lv_obj_clear_flag(out.tear, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(out.tear, LV_OBJ_FLAG_HIDDEN);
+}
+
+void create_wxrdie_mouth(lv_obj_t* parent, WxrdieMouth& out) {
+    out = {};
+    out.cavity = lv_obj_create(parent);
+    lv_obj_set_size(out.cavity, 196, 54);
+    lv_obj_set_style_bg_color(out.cavity, lv_color_hex(0x1E0A0D), 0);
+    lv_obj_set_style_bg_grad_color(out.cavity, lv_color_hex(0x4C1620), 0);
+    lv_obj_set_style_bg_grad_dir(out.cavity, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(out.cavity, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(out.cavity, 3, 0);
+    lv_obj_set_style_border_color(out.cavity, lv_color_hex(0x5C3624), 0);
+    lv_obj_set_style_border_opa(out.cavity, LV_OPA_COVER, 0);
+    lv_obj_set_style_outline_width(out.cavity, 2, 0);
+    lv_obj_set_style_outline_color(out.cavity, lv_color_hex(0xFFF5EC), 0);
+    lv_obj_set_style_outline_opa(out.cavity, LV_OPA_50, 0);
+    lv_obj_set_style_radius(out.cavity, 24, 0);
+    lv_obj_set_style_pad_all(out.cavity, 0, 0);
+    lv_obj_set_style_shadow_width(out.cavity, 0, 0);
+    lv_obj_clear_flag(out.cavity, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(out.cavity, LV_OBJ_FLAG_HIDDEN);
+
+    out.tongue = lv_obj_create(out.cavity);
+    lv_obj_set_size(out.tongue, 64, 22);
+    lv_obj_set_style_bg_color(out.tongue, lv_color_hex(0xFDA4AF), 0);
+    lv_obj_set_style_bg_grad_color(out.tongue, lv_color_hex(0xE11D48), 0);
+    lv_obj_set_style_bg_grad_dir(out.tongue, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(out.tongue, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(out.tongue, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(out.tongue, 0, 0);
+    lv_obj_clear_flag(out.tongue, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(out.tongue, LV_OBJ_FLAG_HIDDEN);
+
+    auto make_tooth = [&]() {
+        lv_obj_t* t = lv_obj_create(out.cavity);
+        lv_obj_set_size(t, 26, 16);
+        lv_obj_set_style_bg_color(t, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_set_style_bg_grad_color(t, lv_color_hex(0xDBEAFE), 0);
+        lv_obj_set_style_bg_grad_dir(t, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(t, 7, 0);
+        lv_obj_set_style_border_width(t, 0, 0);
+        lv_obj_set_style_pad_all(t, 0, 0);
+        lv_obj_clear_flag(t, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(t, LV_OBJ_FLAG_HIDDEN);
+        return t;
+    };
+    for (int i = 0; i < kWxrdieTopTeeth; ++i) {
+        out.teeth_top[i] = make_tooth();
+    }
+    for (int i = 0; i < kWxrdieBotTeeth; ++i) {
+        out.teeth_bot[i] = make_tooth();
+    }
 }
 
 }  // namespace
 
 lv_obj_t* screen_eyes_create(void) {
+    wxrdie3d::ensure_baked(s_3d);
+    if (door_get_eyes_ambient_config(&s_amb_cfg) != ESP_OK) {
+        door_get_default_eyes_ambient_config(&s_amb_cfg);
+    }
+    ambient_audio_set_sensitivity(s_amb_cfg.ambient_sensitivity);
+
     s_root = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(s_root, lv_color_hex(s_cfg.bg_color), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
@@ -1102,26 +2326,39 @@ lv_obj_t* screen_eyes_create(void) {
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_root, on_root_event, LV_EVENT_ALL, nullptr);
 
-    // Ambient 3px edge strips
-    s_edge.create(s_root);
+    // Luminous 3D vertical gradient skin background + symmetric coral cheek mounds (0 PSRAM read!)
+    if (is_wxrdie_style(s_cfg.style) && s_3d.ready) {
+        lv_obj_set_style_bg_color(s_root, lv_color_hex(0xFFF7F0), 0);
+        lv_obj_set_style_bg_grad_color(s_root, lv_color_hex(s_cfg.bg_color), 0);
+        lv_obj_set_style_bg_grad_dir(s_root, LV_GRAD_DIR_VER, 0);
+    }
 
-    // Top bar (non-overlapping clock left + clickable QR badge right)
-    s_lbl_clock = lv_label_create(s_root);
-    lv_label_set_text(s_lbl_clock, "--:--");
-    lv_obj_set_size(s_lbl_clock, 80, 22);
-    lv_label_set_long_mode(s_lbl_clock, LV_LABEL_LONG_CLIP);
-    lv_obj_set_style_text_color(s_lbl_clock, lv_color_hex(0x64748B), 0);
-    lv_obj_align(s_lbl_clock, LV_ALIGN_TOP_LEFT, 16, 12);
+    auto make_cheek = [&](int cx) {
+        lv_obj_t* c = lv_obj_create(s_root);
+        lv_obj_set_size(c, 92, 54);
+        lv_obj_set_pos(c, cx - 46, 238);
+        lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(c, lv_color_hex(0xFF9EA6), 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_30, 0);
+        lv_obj_set_style_border_width(c, 0, 0);
+        lv_obj_set_style_shadow_width(c, 0, 0);
+        lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        set_visible(c, is_wxrdie_style(s_cfg.style) && s_3d.ready);
+        return c;
+    };
+    s_cheek_l = make_cheek(84);
+    s_cheek_r = make_cheek(396);
 
-    s_lbl_badge = lv_label_create(s_root);
-    lv_label_set_text(s_lbl_badge, "NUC • AI");
-    lv_obj_set_size(s_lbl_badge, 340, 26);
-    lv_label_set_long_mode(s_lbl_badge, LV_LABEL_LONG_CLIP);
-    lv_obj_set_style_text_align(s_lbl_badge, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_style_text_color(s_lbl_badge, lv_color_hex(0x64748B), 0);
-    lv_obj_align(s_lbl_badge, LV_ALIGN_TOP_RIGHT, -16, 12);
-    lv_obj_add_flag(s_lbl_badge, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_lbl_badge, on_badge_tap, LV_EVENT_CLICKED, nullptr);
+    s_nose_3d_g = {};
+    s_last_nose_src = nullptr;
+    if (s_3d.ready) {
+        s_nose_3d_img = lv_img_create(s_root);
+        lv_img_set_src(s_nose_3d_img, &s_3d.nose_norm);
+        s_last_nose_src = &s_3d.nose_norm;
+        lv_obj_set_pos(s_nose_3d_img, 240 - 32, kWxrdieNoseCenterY - 22);
+        lv_obj_clear_flag(s_nose_3d_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        set_visible(s_nose_3d_img, is_wxrdie_style(s_cfg.style));
+    }
 
     // Listening pulse ring behind eyes
     s_halo_g = {};
@@ -1135,20 +2372,39 @@ lv_obj_t* screen_eyes_create(void) {
     lv_obj_clear_flag(s_halo, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_halo, LV_OBJ_FLAG_HIDDEN);
 
-    // Expressive Left & Right Eyes
+    // Expressive Left, Middle (3-eye Wxrdie), Right Eyes & THE WXRDIE Mouth
     s_eye_l = {};
+    s_eye_m = {};
     s_eye_r = {};
     create_eye_parts(s_root, s_eye_l);
+    create_eye_parts(s_root, s_eye_m);
     create_eye_parts(s_root, s_eye_r);
-    s_style_dirty = true;
-    apply_eye_theme(s_eye_l, s_cfg.style, s_cfg.idle_color, s_cfg.bg_color, s_cfg.glow_level);
-    apply_eye_theme(s_eye_r, s_cfg.style, s_cfg.idle_color, s_cfg.bg_color, s_cfg.glow_level);
-    int left_cx = 240 - static_cast<int>(s_cfg.eye_gap) / 2 - static_cast<int>(s_cfg.eye_w) / 2;
-    int right_cx = 240 + static_cast<int>(s_cfg.eye_gap) / 2 + static_cast<int>(s_cfg.eye_w) / 2;
-    layout_single_eye(s_eye_l, true, left_cx, kEyeCenterY, s_cfg.eye_w, s_cfg.eye_h, 0, 0, 0, 0, 0, false);
-    layout_single_eye(s_eye_r, false, right_cx, kEyeCenterY, s_cfg.eye_w, s_cfg.eye_h, 0, 0, 0, 0, 0, false);
+    create_wxrdie_mouth(s_root, s_mouth);
 
-    // 5-Bar Equalizer
+    s_pacifier_g = {};
+    if (s_3d.ready) {
+        s_pacifier_img = lv_img_create(s_root);
+        lv_img_set_src(s_pacifier_img, &s_3d.pacifier);
+        lv_obj_clear_flag(s_pacifier_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(s_pacifier_img, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // Fallback flat clay nose (only used if 3D face image is disabled)
+    s_nose_g = {};
+    s_nose_bg_hex = 0xFFFFFFFFU;
+    s_nose = lv_obj_create(s_root);
+    lv_obj_set_size(s_nose, 34, 24);
+    lv_obj_set_style_radius(s_nose, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_nose, lv_color_hex(darken_hex(s_cfg.bg_color, 88)), 0);
+    lv_obj_set_style_bg_opa(s_nose, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_nose, 2, 0);
+    lv_obj_set_style_border_color(s_nose, lv_color_hex(darken_hex(s_cfg.bg_color, 70)), 0);
+    lv_obj_set_style_border_opa(s_nose, LV_OPA_70, 0);
+    lv_obj_set_style_shadow_width(s_nose, 0, 0);
+    lv_obj_clear_flag(s_nose, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_nose, LV_OBJ_FLAG_HIDDEN);
+
+    // 5-Bar Equalizer (for styles 0..4)
     for (int i = 0; i < kEqBarCount; ++i) {
         s_eq_g[i] = {};
         s_eq_color[i] = 0xFFFFFFFFU;
@@ -1166,6 +2422,63 @@ lv_obj_t* screen_eyes_create(void) {
         lv_obj_add_flag(s_eq_bars[i], LV_OBJ_FLAG_HIDDEN);
     }
 
+    // Cylindrical 3D Glossy Vinyl Dreadlocks Hair (frames top bezel & casts soft shadow onto forehead)
+    if (s_3d.ready) {
+        s_hair_img = lv_img_create(s_root);
+        lv_img_set_src(s_hair_img, &s_3d.hair);
+        lv_obj_set_pos(s_hair_img, 0, 0);
+        lv_obj_clear_flag(s_hair_img, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        set_visible(s_hair_img, is_wxrdie_style(s_cfg.style));
+    }
+
+    // Ambient 3px edge strips
+    s_edge.create(s_root);
+
+    // Top HUD (sits cleanly on the dark 3D dreadlocks crown)
+    s_lbl_clock = lv_label_create(s_root);
+    lv_label_set_text(s_lbl_clock, "--:--");
+    lv_obj_set_size(s_lbl_clock, 180, 22);
+    lv_label_set_long_mode(s_lbl_clock, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_color(s_lbl_clock, lv_color_hex(0xF8FAFC), 0);
+    lv_obj_align(s_lbl_clock, LV_ALIGN_TOP_LEFT, 16, 8);
+
+    s_lbl_badge = lv_label_create(s_root);
+    lv_label_set_text(s_lbl_badge, "NUC • AI");
+    lv_obj_set_size(s_lbl_badge, 260, 24);
+    lv_label_set_long_mode(s_lbl_badge, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_align(s_lbl_badge, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_style_text_color(s_lbl_badge, lv_color_hex(0xA7F3D0), 0);
+    lv_obj_align(s_lbl_badge, LV_ALIGN_TOP_RIGHT, -16, 8);
+    lv_obj_add_flag(s_lbl_badge, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_lbl_badge, on_badge_tap, LV_EVENT_CLICKED, nullptr);
+
+    // Translucent dark speech bubble pill for Wxrdie 3D mode
+    s_sub_pill = lv_obj_create(s_root);
+    lv_obj_set_size(s_sub_pill, 428, 38);
+    lv_obj_set_style_radius(s_sub_pill, 19, 0);
+    lv_obj_set_style_bg_color(s_sub_pill, lv_color_hex(0x231511), 0);
+    lv_obj_set_style_bg_opa(s_sub_pill, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(s_sub_pill, 1, 0);
+    lv_obj_set_style_border_color(s_sub_pill, lv_color_hex(0xFFF5EC), 0);
+    lv_obj_set_style_border_opa(s_sub_pill, LV_OPA_30, 0);
+    lv_obj_set_style_pad_all(s_sub_pill, 0, 0);
+    lv_obj_set_style_shadow_width(s_sub_pill, 0, 0);
+    lv_obj_clear_flag(s_sub_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(s_sub_pill, LV_ALIGN_BOTTOM_MID, 0, -18);
+
+    set_eye_visible(s_eye_m, false);
+    s_anim.initialized = false;
+    s_style_dirty = true;
+    apply_eye_theme(s_eye_l, s_cfg.style, s_cfg.idle_color, s_cfg.bg_color, s_cfg.glow_level, s_emotion);
+    apply_eye_theme(s_eye_m, s_cfg.style, s_cfg.idle_color, s_cfg.bg_color, s_cfg.glow_level, s_emotion);
+    apply_eye_theme(s_eye_r, s_cfg.style, s_cfg.idle_color, s_cfg.bg_color, s_cfg.glow_level, s_emotion);
+    int left_cx = 240 - static_cast<int>(s_cfg.eye_gap) / 2 - static_cast<int>(s_cfg.eye_w) / 2;
+    int right_cx = 240 + static_cast<int>(s_cfg.eye_gap) / 2 + static_cast<int>(s_cfg.eye_w) / 2;
+    const int init_cy = is_wxrdie_style(s_cfg.style) ? kWxrdieEyeCenterY : kEyeCenterY;
+    layout_single_eye(s_eye_l, true, left_cx, init_cy, s_cfg.eye_w, s_cfg.eye_h, 0, 0, 0, 0, 0, false);
+    layout_single_eye(s_eye_r, false, right_cx, init_cy, s_cfg.eye_w, s_cfg.eye_h, 0, 0, 0, 0, 0, false);
+    layout_wxrdie_mouth(is_wxrdie_style(s_cfg.style), s_xz_state, s_emotion, 0, 0, true);
+
     // Bottom 1-line subtitle (STT/TTS)
     XiaozhiDeviceInfo init_info = {};
     s_last_act_pending = has_pending_activation(&init_info);
@@ -1178,12 +2491,12 @@ lv_obj_t* screen_eyes_create(void) {
     s_lbl_sub = lv_label_create(s_root);
     lv_label_set_text(s_lbl_sub, s_last_idle_sub);
     lv_label_set_long_mode(s_lbl_sub, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_size(s_lbl_sub, 440, 24);
+    lv_obj_set_size(s_lbl_sub, 404, 24);
     lv_obj_set_style_text_align(s_lbl_sub, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(s_lbl_sub, lv_color_hex(0xCBD5E1), 0);
-    lv_obj_align(s_lbl_sub, LV_ALIGN_BOTTOM_MID, 0, -56);
+    lv_obj_set_style_text_color(s_lbl_sub, lv_color_hex(0xFFFBEB), 0);
+    lv_obj_align(s_lbl_sub, LV_ALIGN_BOTTOM_MID, 0, -25);
 
-    // Bottom hint (rotates contextual hints when Idle > 15s; hidden when s_btn_abort is visible)
+    // Bottom hint (rotates contextual hints when Idle; auto-hidden in Wxrdie Zen mode)
     s_idle_since_ms = now_ms();
     s_last_hint_idx = 0xFFU;
     s_lbl_hint = lv_label_create(s_root);
@@ -1191,8 +2504,10 @@ lv_obj_t* screen_eyes_create(void) {
     lv_obj_set_size(s_lbl_hint, 440, 22);
     lv_label_set_long_mode(s_lbl_hint, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_align(s_lbl_hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(s_lbl_hint, lv_color_hex(0x475569), 0);
-    lv_obj_align(s_lbl_hint, LV_ALIGN_BOTTOM_MID, 0, -18);
+    lv_obj_set_style_text_color(s_lbl_hint, lv_color_hex(0x7C4A32), 0);
+    lv_obj_align(s_lbl_hint, LV_ALIGN_BOTTOM_MID, 0, -60);
+
+    apply_chrome_contrast(s_cfg.bg_color);
 
     // Floating barge-in / Stop Music button while AI is speaking
     s_btn_abort = lv_btn_create(s_root);
@@ -1210,14 +2525,14 @@ lv_obj_t* screen_eyes_create(void) {
 
     sync_chrome_visibility();
 
-    s_anim_timer = lv_timer_create(anim_tick_cb, 70, nullptr);
+    s_anim_timer = lv_timer_create(anim_tick_cb, 45, nullptr);
     return s_root;
 }
 
 void screen_eyes_apply_config(const EyesConfig* cfg) {
     if (!cfg) return;
     EyesConfig sanitized = *cfg;
-    sanitized.style = (sanitized.style <= kStyleMecha) ? sanitized.style : kStyleVector;
+    sanitized.style = (sanitized.style <= kStyleMax) ? sanitized.style : kStyleWxrdie;
     sanitized.bg_color &= 0x00FFFFFFU;
     sanitized.idle_color &= 0x00FFFFFFU;
     sanitized.listen_color &= 0x00FFFFFFU;
@@ -1230,6 +2545,10 @@ void screen_eyes_apply_config(const EyesConfig* cfg) {
     sanitized.glow_level = std::clamp<uint8_t>(sanitized.glow_level, 0, 100);
     s_cfg = sanitized;
     s_style_dirty = true;
+    if (door_get_eyes_ambient_config(&s_amb_cfg) != ESP_OK) {
+        door_get_default_eyes_ambient_config(&s_amb_cfg);
+    }
+    ambient_audio_set_sensitivity(s_amb_cfg.ambient_sensitivity);
 
     if (!s_root) return;
     lv_obj_set_style_bg_color(s_root, lv_color_hex(s_cfg.bg_color), 0);
@@ -1246,18 +2565,59 @@ void screen_eyes_apply_config(const EyesConfig* cfg) {
 
     // Immediately apply theme + geometry even if currently on dashboard screen
     uint32_t eye_hex = pick_eye_color(s_xz_state, s_emotion);
-    apply_eye_theme(s_eye_l, s_cfg.style, eye_hex, s_cfg.bg_color, s_cfg.glow_level);
-    apply_eye_theme(s_eye_r, s_cfg.style, eye_hex, s_cfg.bg_color, s_cfg.glow_level);
+    const bool wxrdie = is_wxrdie_style(s_cfg.style);
+    apply_eye_theme(s_eye_l, s_cfg.style, eye_hex, s_cfg.bg_color, s_cfg.glow_level, s_emotion);
+    apply_eye_theme(s_eye_m, s_cfg.style, eye_hex, s_cfg.bg_color, s_cfg.glow_level, s_emotion);
+    apply_eye_theme(s_eye_r, s_cfg.style, eye_hex, s_cfg.bg_color, s_cfg.glow_level, s_emotion);
     s_applied_eye_hex = eye_hex;
     s_applied_style = s_cfg.style;
     s_applied_glow = s_cfg.glow_level;
     s_applied_bg_hex = s_cfg.bg_color;
+    s_applied_emotion = s_emotion;
     s_style_dirty = false;
 
-    int left_cx = 240 - static_cast<int>(s_cfg.eye_gap) / 2 - static_cast<int>(s_cfg.eye_w) / 2;
-    int right_cx = 240 + static_cast<int>(s_cfg.eye_gap) / 2 + static_cast<int>(s_cfg.eye_w) / 2;
-    layout_single_eye(s_eye_l, true, left_cx, kEyeCenterY, s_cfg.eye_w, s_cfg.eye_h, 0, 0, 0, 0, 0, false);
-    layout_single_eye(s_eye_r, false, right_cx, kEyeCenterY, s_cfg.eye_w, s_cfg.eye_h, 0, 0, 0, 0, 0, false);
+    const int eye_cy = wxrdie ? kWxrdieEyeCenterY : kEyeCenterY;
+    if (s_cfg.style == kStyleWxrdie3) {
+        int w3 = std::clamp<int>(std::min<int>(s_cfg.eye_w, 128), 88, 128);
+        int h3 = std::clamp<int>(std::min<int>(s_cfg.eye_h, 142), 70, 142);
+        int w3_m = std::min(136, w3 + 8);
+        int h3_m = std::min(148, h3 + 8);
+        int g3 = std::clamp<int>(s_cfg.eye_gap / 3, 6, 16);
+        layout_single_eye(s_eye_l, true, 240 - w3_m / 2 - g3 - w3 / 2, eye_cy + 4, w3, h3, 0, 0, 0, 0, 0, false);
+        layout_single_eye(s_eye_m, true, 240, eye_cy - 4, w3_m, h3_m, 0, 0, 0, 0, 0, false);
+        layout_single_eye(s_eye_r, false, 240 + w3_m / 2 + g3 + w3 / 2, eye_cy + 4, w3, h3, 0, 0, 0, 0, 0, false);
+    } else {
+        set_eye_visible(s_eye_m, false);
+        int left_cx = 240 - static_cast<int>(s_cfg.eye_gap) / 2 - static_cast<int>(s_cfg.eye_w) / 2;
+        int right_cx = 240 + static_cast<int>(s_cfg.eye_gap) / 2 + static_cast<int>(s_cfg.eye_w) / 2;
+        layout_single_eye(s_eye_l, true, left_cx, eye_cy, s_cfg.eye_w, s_cfg.eye_h, 0, 0, 0, 0, 0, false);
+        layout_single_eye(s_eye_r, false, right_cx, eye_cy, s_cfg.eye_w, s_cfg.eye_h, 0, 0, 0, 0, 0, false);
+    }
+    if (s_cheek_l && s_cheek_r) {
+        set_visible(s_cheek_l, wxrdie && s_3d.ready);
+        set_visible(s_cheek_r, wxrdie && s_3d.ready);
+    }
+    if (s_nose_3d_img) {
+        set_visible(s_nose_3d_img, wxrdie && s_3d.ready);
+    }
+    if (s_hair_img) {
+        set_visible(s_hair_img, wxrdie && s_3d.ready);
+    }
+    if (s_nose) {
+        set_visible(s_nose, false);
+    }
+    if (wxrdie && s_3d.ready) {
+        lv_obj_set_style_bg_color(s_root, lv_color_hex(0xFFF7F0), 0);
+        lv_obj_set_style_bg_grad_color(s_root, lv_color_hex(s_cfg.bg_color), 0);
+        lv_obj_set_style_bg_grad_dir(s_root, LV_GRAD_DIR_VER, 0);
+    } else {
+        lv_obj_set_style_bg_color(s_root, lv_color_hex(s_cfg.bg_color), 0);
+        lv_obj_set_style_bg_grad_dir(s_root, LV_GRAD_DIR_NONE, 0);
+    }
+    apply_chrome_contrast(s_cfg.bg_color);
+    sync_chrome_visibility();
+    s_anim.initialized = false;
+    layout_wxrdie_mouth(wxrdie, s_xz_state, s_emotion, 0, 0, true);
 }
 
 void screen_eyes_set_state(XiaozhiState state, const char* subtitle) {
@@ -1326,14 +2686,19 @@ void screen_eyes_set_state(XiaozhiState state, const char* subtitle) {
 
 void screen_eyes_set_emotion(XiaozhiEmotion emotion) {
     s_emotion = emotion;
+    s_amb_sleep_active = false;
+    s_emotion_src = (emotion == XiaozhiEmotion::Neutral) ? EmotionSource::None : EmotionSource::HardOverride;
     s_emotion_until_ms = (emotion == XiaozhiEmotion::Neutral) ? 0 : (now_ms() + 8000);
 }
 
 void screen_eyes_test_emotion(XiaozhiEmotion emotion, uint32_t duration_ms) {
     s_emotion = emotion;
+    s_amb_sleep_active = false;
     if (emotion == XiaozhiEmotion::Neutral) {
+        s_emotion_src = EmotionSource::None;
         s_emotion_until_ms = 0;
     } else {
+        s_emotion_src = EmotionSource::HardOverride;
         uint32_t dur = std::clamp<uint32_t>(duration_ms, 500U, 30000U);
         s_emotion_until_ms = now_ms() + static_cast<int64_t>(dur);
     }
@@ -1368,9 +2733,17 @@ void screen_eyes_update_status(const DoorStatus* status, const BatteryStatus* ba
 
     if (status) {
         const char* t = std::strchr(status->rtc_iso, 'T');
+        uint32_t frem = 0;
+        const bool focus_on = ui_lcd_get_focus_state(&frem);
         if (t && std::strlen(t + 1) >= 5) {
-            char buf[16];
-            std::snprintf(buf, sizeof(buf), "%.5s", t + 1);
+            char buf[40];
+            if (is_wxrdie_style(s_cfg.style)) {
+                const char* dtag = focus_on ? " • FOCUS"
+                                 : (status->lockdown ? " • KHÓA" : " • LAB");
+                std::snprintf(buf, sizeof(buf), "%.5s%s", t + 1, dtag);
+            } else {
+                std::snprintf(buf, sizeof(buf), "%.5s", t + 1);
+            }
             lv_label_set_text(s_lbl_clock, buf);
         }
         char pill[64];

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "ambient_audio_observer.h"
 #include "board_hal.h"
 #include "esp_afe_config.h"
 #include "esp_afe_sr_iface.h"
@@ -503,8 +504,14 @@ void afe_fetch_task(void* /*arg*/) {
             }
         }
 
-        if (s_cbs.on_audio_pcm && res->data && res->data_size > 0) {
-            s_cbs.on_audio_pcm(res->data, static_cast<size_t>(res->data_size) / sizeof(int16_t));
+        if (res->data && res->data_size > 0) {
+            const size_t n_samples = static_cast<size_t>(res->data_size) / sizeof(int16_t);
+            if (!s_paused.load()) {
+                ambient_audio_feed(res->data, n_samples, vad_speech, true);
+            }
+            if (s_cbs.on_audio_pcm) {
+                s_cbs.on_audio_pcm(res->data, n_samples);
+            }
         }
 
         // Prevent IDLE1 starvation during ringbuffer catch-up bursts
@@ -525,8 +532,11 @@ void fallback_raw_mic_task(void* /*arg*/) {
         }
         size_t got = 0;
         if (board_audio_read_pcm(pcm, 512, &got, 80) == ESP_OK && got > 0) {
-            if (!s_paused.load() && s_cbs.on_audio_pcm) {
-                s_cbs.on_audio_pcm(pcm, got);
+            if (!s_paused.load()) {
+                ambient_audio_feed(pcm, got, false, false);
+                if (s_cbs.on_audio_pcm) {
+                    s_cbs.on_audio_pcm(pcm, got);
+                }
             }
         } else {
             vTaskDelay(pdMS_TO_TICKS(15));
@@ -557,6 +567,7 @@ esp_err_t wake_word_engine_init(const WakeWordCallbacks* cbs, bool wake_enabled,
 
     s_wake_enabled.store(wake_enabled);
     s_aec_enabled.store(aec_enabled);
+    ambient_audio_init();
 
     s_models = esp_srmodel_init("model");
     if (s_models && s_models->num > 0) {
@@ -587,6 +598,7 @@ esp_err_t wake_word_engine_init(const WakeWordCallbacks* cbs, bool wake_enabled,
 void wake_word_engine_set_enabled(bool wake_enabled, bool aec_enabled) {
     s_wake_enabled.store(wake_enabled);
     s_aec_enabled.store(aec_enabled);
+    ambient_audio_init();
     if (s_cfg_mtx) {
         xSemaphoreTake(s_cfg_mtx, portMAX_DELAY);
         s_desired_cfg.wake_enabled = wake_enabled;

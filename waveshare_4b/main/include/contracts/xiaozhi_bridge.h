@@ -37,6 +37,8 @@ struct XiaozhiReadOnlyCallbacks {
     DoorStatus (*get_status)(void);
     void (*get_week_schedule)(DaySchedule out_days[7], bool* out_lockdown);
     esp_err_t (*ring_doorbell)(const char* message);
+    esp_err_t (*unlock_door)(const char* actor);
+    esp_err_t (*lock_door)(const char* actor);
     void (*on_state_change)(XiaozhiState state, const char* subtitle);
     void (*on_emotion_change)(XiaozhiEmotion emotion);
 };

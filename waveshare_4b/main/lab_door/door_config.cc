@@ -34,6 +34,7 @@ constexpr const char* TAG = "door_config";
 constexpr const char* NVS_NS_CFG = "door_cfg";
 constexpr const char* NVS_KEY_CFG = "cfg_v1";
 constexpr const char* NVS_KEY_LATCH = "latch_v1";
+constexpr const char* NVS_KEY_EYES_AMB = "eyes_amb";
 constexpr uint32_t DOOR_CFG_MAGIC = 0x444F4F52U;  // "DOOR"
 constexpr uint32_t DOOR_CFG_VERSION = 3;
 
@@ -47,10 +48,18 @@ struct PersistedDoorConfig {
     DoorConfig cfg;
 };
 
+struct PersistedEyesAmbient {
+    uint8_t version;
+    uint8_t mood_cycle_enabled;
+    uint8_t ambient_audio_enabled;
+    uint8_t ambient_sensitivity;
+};
+
 SemaphoreHandle_t s_cfg_mutex = nullptr;
 DoorConfig s_cfg{};
 bool s_cfg_loaded = false;
 bool s_latch_mode = false;
+EyesAmbientConfig s_eyes_amb{true, true, 55};
 DoorEventCallback s_event_cb = nullptr;
 
 bool s_bell_rung_once = false;
@@ -164,8 +173,8 @@ void sanitize_wake_phrase(char* phrase, size_t size) {
 }
 
 void sanitize_eyes_config(EyesConfig& e) {
-    if (e.style > 4) {
-        e.style = 0;
+    if (e.style > 6) {
+        e.style = 5;
     }
     e.bg_color &= 0xFFFFFFU;
     e.idle_color &= 0xFFFFFFU;
@@ -442,6 +451,7 @@ esp_err_t door_service_init(void) {
     }
     s_cfg_loaded = true;
     s_latch_mode = false;
+    door_get_default_eyes_ambient_config(&s_eyes_amb);
     {
         nvs_handle_t lh = 0;
         if (nvs_open(NVS_NS_CFG, NVS_READONLY, &lh) == ESP_OK) {
@@ -449,6 +459,17 @@ esp_err_t door_service_init(void) {
             size_t llen = sizeof(lv);
             if (nvs_get_blob(lh, NVS_KEY_LATCH, &lv, &llen) == ESP_OK && llen == sizeof(lv)) {
                 s_latch_mode = (lv != 0);
+            }
+            PersistedEyesAmbient amb{};
+            size_t alen = sizeof(amb);
+            if (nvs_get_blob(lh, NVS_KEY_EYES_AMB, &amb, &alen) == ESP_OK &&
+                alen == sizeof(amb) && amb.version == 1U) {
+                s_eyes_amb.mood_cycle_enabled = (amb.mood_cycle_enabled != 0);
+                s_eyes_amb.ambient_audio_enabled = (amb.ambient_audio_enabled != 0);
+                uint8_t sens = amb.ambient_sensitivity;
+                if (sens < 1U) sens = 1U;
+                if (sens > 100U) sens = 100U;
+                s_eyes_amb.ambient_sensitivity = sens;
             }
             nvs_close(lh);
         }
@@ -946,17 +967,17 @@ void door_get_default_eyes_config(EyesConfig* out) {
         return;
     }
     std::memset(out, 0, sizeof(*out));
-    out->style = 0;
-    out->bg_color = 0x030712;
-    out->idle_color = 0x38BDF8;
-    out->listen_color = 0x22D3EE;
+    out->style = 5;
+    out->bg_color = 0xFFE3CC;
+    out->idle_color = 0x10B981;
+    out->listen_color = 0x34D399;
     out->speak_color = 0x22C55E;
-    out->think_color = 0xA78BFA;
-    out->eye_w = 122;
-    out->eye_h = 148;
-    out->eye_radius = 44;
-    out->eye_gap = 54;
-    out->glow_level = 45;
+    out->think_color = 0xA3E635;
+    out->eye_w = 144;
+    out->eye_h = 152;
+    out->eye_radius = 72;
+    out->eye_gap = 36;
+    out->glow_level = 25;
     out->blink_enabled = true;
     out->gaze_enabled = true;
     out->show_top_bar = true;
@@ -999,6 +1020,64 @@ esp_err_t door_set_eyes_config(const EyesConfig* in) {
     }
     s_cfg.eyes = sanitized;
     esp_err_t err = save_cfg_to_nvs_locked(s_cfg);
+    xSemaphoreGive(s_cfg_mutex);
+    return err;
+}
+
+void door_get_default_eyes_ambient_config(EyesAmbientConfig* out) {
+    if (!out) return;
+    out->mood_cycle_enabled = true;
+    out->ambient_audio_enabled = true;
+    out->ambient_sensitivity = 55;
+}
+
+esp_err_t door_get_eyes_ambient_config(EyesAmbientConfig* out) {
+    if (!out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ensure_mutex();
+    if (!s_cfg_mutex) {
+        door_get_default_eyes_ambient_config(out);
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTake(s_cfg_mutex, portMAX_DELAY);
+    *out = s_eyes_amb;
+    xSemaphoreGive(s_cfg_mutex);
+    if (out->ambient_sensitivity < 1U) out->ambient_sensitivity = 1U;
+    if (out->ambient_sensitivity > 100U) out->ambient_sensitivity = 100U;
+    return ESP_OK;
+}
+
+esp_err_t door_set_eyes_ambient_config(const EyesAmbientConfig* in) {
+    if (!in) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ensure_mutex();
+    if (!s_cfg_mutex) {
+        return ESP_ERR_NO_MEM;
+    }
+    EyesAmbientConfig sanitized = *in;
+    if (sanitized.ambient_sensitivity < 1U) sanitized.ambient_sensitivity = 1U;
+    if (sanitized.ambient_sensitivity > 100U) sanitized.ambient_sensitivity = 100U;
+
+    xSemaphoreTake(s_cfg_mutex, portMAX_DELAY);
+    s_eyes_amb = sanitized;
+    esp_err_t err = ESP_OK;
+    nvs_handle_t h = 0;
+    if (nvs_open(NVS_NS_CFG, NVS_READWRITE, &h) == ESP_OK) {
+        PersistedEyesAmbient blob{};
+        blob.version = 1U;
+        blob.mood_cycle_enabled = sanitized.mood_cycle_enabled ? 1U : 0U;
+        blob.ambient_audio_enabled = sanitized.ambient_audio_enabled ? 1U : 0U;
+        blob.ambient_sensitivity = sanitized.ambient_sensitivity;
+        err = nvs_set_blob(h, NVS_KEY_EYES_AMB, &blob, sizeof(blob));
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
+    } else {
+        err = ESP_FAIL;
+    }
     xSemaphoreGive(s_cfg_mutex);
     return err;
 }

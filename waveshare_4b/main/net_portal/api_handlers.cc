@@ -908,6 +908,10 @@ esp_err_t handle_get_admin_eyes(httpd_req_t* req) {
     if (door_get_eyes_config(&cfg) != ESP_OK) {
         door_get_default_eyes_config(&cfg);
     }
+    EyesAmbientConfig amb = {};
+    if (door_get_eyes_ambient_config(&amb) != ESP_OK) {
+        door_get_default_eyes_ambient_config(&amb);
+    }
 
     char hex[8] = "";
     cJSON* root = cJSON_CreateObject();
@@ -934,6 +938,9 @@ esp_err_t handle_get_admin_eyes(httpd_req_t* req) {
     cJSON_AddBoolToObject(root, "show_subtitle", cfg.show_subtitle);
     cJSON_AddBoolToObject(root, "show_voice_fx", cfg.show_voice_fx);
     cJSON_AddNumberToObject(root, "idle_return_sec", cfg.idle_return_sec);
+    cJSON_AddBoolToObject(root, "mood_cycle_enabled", amb.mood_cycle_enabled);
+    cJSON_AddBoolToObject(root, "ambient_audio_enabled", amb.ambient_audio_enabled);
+    cJSON_AddNumberToObject(root, "ambient_sensitivity", amb.ambient_sensitivity);
     return send_cjson(req, "200 OK", root);
 }
 
@@ -947,15 +954,22 @@ esp_err_t handle_put_admin_eyes(httpd_req_t* req) {
     }
 
     EyesConfig cfg = {};
+    EyesAmbientConfig amb = {};
     const cJSON* rst = cJSON_GetObjectItemCaseSensitive(body, "reset");
     if (cJSON_IsBool(rst) && cJSON_IsTrue(rst)) {
         door_get_default_eyes_config(&cfg);
-    } else if (door_get_eyes_config(&cfg) != ESP_OK) {
-        door_get_default_eyes_config(&cfg);
+        door_get_default_eyes_ambient_config(&amb);
+    } else {
+        if (door_get_eyes_config(&cfg) != ESP_OK) {
+            door_get_default_eyes_config(&cfg);
+        }
+        if (door_get_eyes_ambient_config(&amb) != ESP_OK) {
+            door_get_default_eyes_ambient_config(&amb);
+        }
     }
 
     const cJSON* st = cJSON_GetObjectItemCaseSensitive(body, "style");
-    if (cJSON_IsNumber(st) && st->valueint >= 0 && st->valueint <= 4) {
+    if (cJSON_IsNumber(st) && st->valueint >= 0 && st->valueint <= 6) {
         cfg.style = static_cast<uint8_t>(st->valueint);
     }
     parse_color_field(body, "bg_color", &cfg.bg_color);
@@ -989,12 +1003,24 @@ esp_err_t handle_put_admin_eyes(httpd_req_t* req) {
     if (cJSON_IsNumber(ir)) {
         cfg.idle_return_sec = static_cast<uint16_t>(ir->valueint < 0 ? 0 : ir->valueint);
     }
+    const cJSON* mc = cJSON_GetObjectItemCaseSensitive(body, "mood_cycle_enabled");
+    if (cJSON_IsBool(mc)) amb.mood_cycle_enabled = cJSON_IsTrue(mc);
+    const cJSON* aa = cJSON_GetObjectItemCaseSensitive(body, "ambient_audio_enabled");
+    if (cJSON_IsBool(aa)) amb.ambient_audio_enabled = cJSON_IsTrue(aa);
+    const cJSON* as = cJSON_GetObjectItemCaseSensitive(body, "ambient_sensitivity");
+    if (cJSON_IsNumber(as)) {
+        int v = as->valueint;
+        if (v < 1) v = 1;
+        if (v > 100) v = 100;
+        amb.ambient_sensitivity = static_cast<uint8_t>(v);
+    }
     cJSON_Delete(body);
 
     esp_err_t err = door_set_eyes_config(&cfg);
     if (err != ESP_OK) {
         return send_error_json(req, "400 Bad Request", "save_failed", "Luu cau hinh Mat AI that bai");
     }
+    (void)door_set_eyes_ambient_config(&amb);
     door_get_eyes_config(&cfg);
     ui_lcd_set_eyes_config(&cfg);
     return send_json_str(req, "200 OK", "{\"ok\":true}");

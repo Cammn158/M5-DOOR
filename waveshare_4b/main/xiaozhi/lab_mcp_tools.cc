@@ -26,6 +26,14 @@ constexpr ToolMeta kTools[] = {
         "lab.ring_doorbell",
         "Alert lab staff inside by ringing the doorbell chime and showing a visitor message on the desk panel.",
     },
+    {
+        "lab.unlock_door",
+        "Unlock and open the AC Lab door immediately.",
+    },
+    {
+        "lab.lock_door",
+        "Lock and close the AC Lab door immediately.",
+    },
 };
 
 constexpr size_t kToolCount = sizeof(kTools) / sizeof(kTools[0]);
@@ -93,6 +101,12 @@ cJSON* build_tools_list_result(const cJSON* id_item) {
             cJSON_AddStringToObject(msg_prop, "type", "string");
             cJSON_AddStringToObject(msg_prop, "description", "Optional short visitor note");
             cJSON_AddItemToObject(props, "message", msg_prop);
+        } else if (std::strcmp(kTools[i].name, "lab.unlock_door") == 0 ||
+                   std::strcmp(kTools[i].name, "lab.lock_door") == 0) {
+            cJSON* actor_prop = cJSON_CreateObject();
+            cJSON_AddStringToObject(actor_prop, "type", "string");
+            cJSON_AddStringToObject(actor_prop, "description", "Optional requester name (default Xiaozhi AI)");
+            cJSON_AddItemToObject(props, "actor", actor_prop);
         }
 
         cJSON_AddItemToObject(schema, "properties", props);
@@ -186,7 +200,39 @@ cJSON* handle_tool_call(const cJSON* id_item, const cJSON* params) {
                                      err != ESP_OK);
     }
 
-    return make_rpc_error(id_item, -32601, "Tool not found or forbidden by read-only policy");
+    if (std::strcmp(name, "lab.unlock_door") == 0) {
+        if (!g_cbs.unlock_door) {
+            return make_tool_text_result(id_item, "{\"ok\":false,\"error\":\"unlock_unavailable\"}", true);
+        }
+        const char* actor = "Xiaozhi AI";
+        if (cJSON_IsObject(args)) {
+            const cJSON* ai = cJSON_GetObjectItemCaseSensitive(args, "actor");
+            if (cJSON_IsString(ai) && ai->valuestring && ai->valuestring[0]) actor = ai->valuestring;
+        }
+        esp_err_t err = g_cbs.unlock_door(actor);
+        return make_tool_text_result(id_item,
+                                     err == ESP_OK ? "{\"ok\":true,\"status\":\"door_unlock_triggered\"}"
+                                                   : "{\"ok\":false,\"status\":\"door_unlock_failed\"}",
+                                     err != ESP_OK);
+    }
+
+    if (std::strcmp(name, "lab.lock_door") == 0) {
+        if (!g_cbs.lock_door) {
+            return make_tool_text_result(id_item, "{\"ok\":false,\"error\":\"lock_unavailable\"}", true);
+        }
+        const char* actor = "Xiaozhi AI";
+        if (cJSON_IsObject(args)) {
+            const cJSON* ai = cJSON_GetObjectItemCaseSensitive(args, "actor");
+            if (cJSON_IsString(ai) && ai->valuestring && ai->valuestring[0]) actor = ai->valuestring;
+        }
+        esp_err_t err = g_cbs.lock_door(actor);
+        return make_tool_text_result(id_item,
+                                     err == ESP_OK ? "{\"ok\":true,\"status\":\"door_lock_triggered\"}"
+                                                   : "{\"ok\":false,\"status\":\"door_lock_failed\"}",
+                                     err != ESP_OK);
+    }
+
+    return make_rpc_error(id_item, -32601, "Tool not found");
 }
 
 }  // namespace

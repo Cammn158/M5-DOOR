@@ -43,6 +43,12 @@ bool is_in_night_hours(const struct tm& t) {
 DoorStatus cb_get_status(void) { return door_get_status(); }
 void cb_get_week_schedule(DaySchedule out_days[7], bool* out_lockdown) { door_get_schedule(out_days, out_lockdown); }
 esp_err_t cb_ring_doorbell(const char* message) { return door_ring_bell("Xiaozhi AI", message); }
+esp_err_t cb_unlock_door(const char* actor) {
+    return door_desk_unlock_async((actor && actor[0] != '\0') ? actor : "Xiaozhi AI");
+}
+esp_err_t cb_lock_door(const char* actor) {
+    return door_desk_lock_async((actor && actor[0] != '\0') ? actor : "Xiaozhi AI");
+}
 
 void cb_on_state_change(XiaozhiState state, const char* subtitle) {
     Application::GetInstance().OnXiaozhiStateChanged(state, subtitle);
@@ -106,6 +112,8 @@ esp_err_t Application::Init() {
     cbs.get_status = cb_get_status;
     cbs.get_week_schedule = cb_get_week_schedule;
     cbs.ring_doorbell = cb_ring_doorbell;
+    cbs.unlock_door = cb_unlock_door;
+    cbs.lock_door = cb_lock_door;
     cbs.on_state_change = cb_on_state_change;
     cbs.on_emotion_change = cb_on_emotion_change;
 

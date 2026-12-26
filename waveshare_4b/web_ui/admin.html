@@ -200,6 +200,8 @@
           <button type="button" class="btn-sec btn-sm preset-btn" data-st="2">2. Cyber Neon</button>
           <button type="button" class="btn-sec btn-sm preset-btn" data-st="3">3. Minimal Calm</button>
           <button type="button" class="btn-sec btn-sm preset-btn" data-st="4">4. Mecha Visor</button>
+          <button type="button" class="btn-sec btn-sm preset-btn" data-st="5">5. THE WXRDIE</button>
+          <button type="button" class="btn-sec btn-sm preset-btn" data-st="6">6. WXRDIE 3-Eye</button>
         </div>
         <form id="ey-form">
           <div class="ey-top">
@@ -226,6 +228,8 @@
                   <option value="2">2 — Cyber Neon</option>
                   <option value="3">3 — Minimal Calm</option>
                   <option value="4">4 — Mecha Visor</option>
+                  <option value="5">5 — THE WXRDIE (2 Mắt + Miệng)</option>
+                  <option value="6">6 — THE WXRDIE (3 Mắt + Miệng)</option>
                 </select>
               </div>
             </div>
@@ -256,6 +260,10 @@
               <div class="rng-row"><span>Tự quay về mắt (giây, 0=Tắt)</span><b id="ey-idle-sec-v">30s</b></div>
               <input id="ey-idle-sec" type="range" min="0" max="120" value="30">
             </div>
+            <div>
+              <div class="rng-row"><span>Độ nhạy âm thanh môi trường (1–100)</span><b id="ey-amb-sens-v">55</b></div>
+              <input id="ey-amb-sens" type="range" min="1" max="100" value="55">
+            </div>
           </div>
 
           <div class="row" style="margin:10px 0;gap:14px">
@@ -264,6 +272,8 @@
             <label class="chk"><input id="ey-bar" type="checkbox" checked> Thanh trên cùng</label>
             <label class="chk"><input id="ey-sub" type="checkbox" checked> Phụ đề / gợi ý</label>
             <label class="chk"><input id="ey-vfx" type="checkbox" checked> Sóng âm giọng nói</label>
+            <label class="chk"><input id="ey-mood-cycle" type="checkbox" checked> Tự đổi biểu cảm khi rảnh</label>
+            <label class="chk"><input id="ey-amb-audio" type="checkbox" checked> Phản ứng âm thanh môi trường</label>
           </div>
 
           <div class="row">
@@ -379,6 +389,6 @@
       </div>
     </div>
   </div>
-  <script src="/js/admin.js"></script>
+  <script src="/js/admin.js?v=wxrdie4"></script>
 </body>
 </html>
