@@ -49,12 +49,14 @@ class AtomSerialBridge:
         on_event: Callable[[dict[str, Any]], None] | None = None,
         policy_provider: Callable[[], dict[str, Any]] | None = None,
         tz_provider: Callable[[], int] | None = None,
+        rot_provider: Callable[[], int] | None = None,
         on_mic_pcm: Callable[[bytes], None] | None = None,
     ) -> None:
         self._port_setting = port_setting or "auto"
         self._on_event = on_event
         self._policy_provider = policy_provider
         self._tz_provider = tz_provider
+        self._rot_provider = rot_provider
         self._on_mic_pcm = on_mic_pcm
 
         self._stop_evt = threading.Event()
@@ -166,6 +168,11 @@ class AtomSerialBridge:
         ok2 = True
         if self._policy_provider:
             ok2 = self.send_cmd(self._policy_provider())
+        if self._rot_provider:
+            try:
+                self.set_rotation(int(self._rot_provider()))
+            except Exception:
+                pass
         self.send_cmd({"cmd": "status"})
         with self._state_lock:
             self._last_sync_ts = time.monotonic()
@@ -245,7 +252,8 @@ class AtomSerialBridge:
                     return False
                 try:
                     self._ser.write(frame)
-                    self._ser.flush()
+                    if pace:
+                        self._ser.flush()
                 except Exception as exc:
                     logger.warning("USB audio write failed: %s", exc)
                     self._close_serial()
@@ -510,6 +518,8 @@ class AtomSerialBridge:
             elif kind == "door_unlock":
                 self._unlock_result = dict(evt)
                 self._unlock_evt.set()
+            elif kind == "err":
+                logger.warning("AtomS3R error event: %s", evt)
 
         if kind == "ready":
             # Atom just booted -> push clock and door policy immediately

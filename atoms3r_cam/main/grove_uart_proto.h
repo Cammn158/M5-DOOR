@@ -10,7 +10,7 @@
 
 namespace atoms3r {
 
-constexpr const char* kFirmwareVersion       = "2.1";
+constexpr const char* kFirmwareVersion       = "2.2";
 constexpr size_t      kMaxUartRxLine         = 1024;
 constexpr size_t      kPreviewMaxJpegBytes   = 16384;
 constexpr size_t      kPreviewHeaderBytes    = 15;  // 4 magic + 2 len + 2 w + 2 h + 1 flags + 4 box

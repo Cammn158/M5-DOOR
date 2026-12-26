@@ -44,6 +44,10 @@ esp_codec_dev_handle_t         s_codec_dev = nullptr;
 SemaphoreHandle_t s_ring_mtx = nullptr;
 QueueHandle_t     s_chime_q = nullptr;
 int16_t*          s_ring_buf = nullptr;
+int16_t*          s_spk_chunk_buf = nullptr;
+int16_t*          s_spk_zeros_buf = nullptr;
+int16_t*          s_tone_buf = nullptr;
+int16_t*          s_mic_pcm_buf = nullptr;
 size_t            s_ring_rd = 0;
 size_t            s_ring_wr = 0;
 size_t            s_ring_cnt = 0;
@@ -214,21 +218,29 @@ bool EchoAudio::Init(MicFrameCallback mic_cb, VoiceTriggerCallback voice_trigger
   esp_codec_dev_set_out_vol(s_codec_dev, s_volume.load());
   esp_codec_dev_set_in_gain(s_codec_dev, 24.0f);
 
-  // 4. Allocate PSRAM playback ring buffer & start playback + mic tasks
+  // 4. Allocate PSRAM playback ring & task scratch buffers (off task stacks) & start tasks on Core 1
   s_ring_mtx = xSemaphoreCreateMutex();
   s_chime_q  = xQueueCreate(6, sizeof(AtomChime));
-  s_ring_buf = static_cast<int16_t*>(
-      heap_caps_calloc(kSpkRingCapacity, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!s_ring_buf) {
-    s_ring_buf = static_cast<int16_t*>(calloc(kSpkRingCapacity, sizeof(int16_t)));
-  }
-  if (!s_ring_mtx || !s_chime_q || !s_ring_buf) {
+  auto alloc_pcm = [](size_t count) -> int16_t* {
+    auto* p = static_cast<int16_t*>(
+        heap_caps_calloc(count, sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!p) p = static_cast<int16_t*>(calloc(count, sizeof(int16_t)));
+    return p;
+  };
+  s_ring_buf      = alloc_pcm(kSpkRingCapacity);
+  s_spk_chunk_buf = alloc_pcm(kSpkChunkSamples);
+  s_spk_zeros_buf = alloc_pcm(kSpkChunkSamples);
+  s_tone_buf      = alloc_pcm(kSpkChunkSamples);
+  s_mic_pcm_buf   = alloc_pcm(kMicFrameSamples);
+  if (!s_ring_mtx || !s_chime_q || !s_ring_buf || !s_spk_chunk_buf ||
+      !s_spk_zeros_buf || !s_tone_buf || !s_mic_pcm_buf) {
     return false;
   }
 
   s_available.store(true);
-  xTaskCreatePinnedToCore(PlayTaskEntry, "echo_spk", 4096, this, 5, nullptr, 0);
-  xTaskCreatePinnedToCore(MicTaskEntry, "echo_mic", 4096, this, 4, nullptr, 0);
+  // Pin audio tasks to Core 1 so Core 0 stays dedicated to GC0308 Camera DMA & esp-dl
+  xTaskCreatePinnedToCore(PlayTaskEntry, "echo_spk", 6144, this, 5, nullptr, 1);
+  xTaskCreatePinnedToCore(MicTaskEntry, "echo_mic", 6144, this, 4, nullptr, 1);
   return true;
 }
 
@@ -293,12 +305,12 @@ void EchoAudio::WriteSpeakerChunk(const int16_t* pcm, size_t samples) {
 }
 
 void EchoAudio::PlayToneDirect(uint16_t freq_hz, uint32_t duration_ms, float amp) {
-  if (duration_ms == 0 || !s_codec_dev) return;
+  if (duration_ms == 0 || !s_codec_dev || !s_tone_buf) return;
   const size_t total = (static_cast<size_t>(kEchoSampleRate) * duration_ms) / 1000u;
   if (total == 0) return;
   const size_t att = std::min<size_t>(total / 4u, 96u);
   const size_t rel = std::min<size_t>(total / 2u, 240u);
-  int16_t buf[kSpkChunkSamples];
+  int16_t* buf = s_tone_buf;
   float phase = 0.0f;
   const float step = (2.0f * kPi * static_cast<float>(freq_hz)) / static_cast<float>(kEchoSampleRate);
   size_t idx = 0;
@@ -356,8 +368,8 @@ void EchoAudio::PlayTaskEntry(void* arg) { static_cast<EchoAudio*>(arg)->PlayLoo
 void EchoAudio::MicTaskEntry(void* arg) { static_cast<EchoAudio*>(arg)->MicLoop(); }
 
 void EchoAudio::PlayLoop() {
-  int16_t chunk[kSpkChunkSamples];
-  int16_t zeros[kSpkChunkSamples] = {};
+  int16_t* chunk = s_spk_chunk_buf;
+  int16_t* zeros = s_spk_zeros_buf;
   bool streaming = false;
   int idle_ticks = 0;
 
@@ -418,16 +430,17 @@ void EchoAudio::PlayLoop() {
 }
 
 void EchoAudio::MicLoop() {
-  int16_t pcm[kMicFrameSamples];
+  int16_t* pcm = s_mic_pcm_buf;
+  constexpr size_t kMicBytes = kMicFrameSamples * sizeof(int16_t);
   int speech_frames = 0;
   int64_t last_trig_us = 0;
 
   while (true) {
-    if (!s_available.load() || !s_codec_dev) {
+    if (!s_available.load() || !s_codec_dev || !pcm) {
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }
-    if (esp_codec_dev_read(s_codec_dev, pcm, static_cast<int>(sizeof(pcm))) != ESP_CODEC_DEV_OK) {
+    if (esp_codec_dev_read(s_codec_dev, pcm, static_cast<int>(kMicBytes)) != ESP_CODEC_DEV_OK) {
       vTaskDelay(pdMS_TO_TICKS(20));
       continue;
     }

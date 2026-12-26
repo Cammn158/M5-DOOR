@@ -66,6 +66,7 @@ bridge = AtomSerialBridge(
     on_event=_on_atom_event,
     policy_provider=store.build_atom_policy_cmd,
     tz_provider=lambda: int(store.get_config().get("tz_offset_min", 420)),
+    rot_provider=lambda: int(store.get_config().get("face", {}).get("cam_rot_deg", 90)),
 )
 
 voice = VoiceEngine(
@@ -126,7 +127,8 @@ def _status_payload() -> dict[str, Any]:
         "atom_online": atom["online"],
         "atom_port": atom["port"],
         "atom_fw": atom["fw"],
-        "atom_audio": bool((atom.get("status") or {}).get("audio_ok", False)),
+        "atom_cam_ok": bool((atom.get("raw") or {}).get("cam_ok", False)),
+        "atom_audio": bool((atom.get("raw") or {}).get("audio_ok", False)),
         "intercom_active": voice.has_intercom_clients(),
         "enrolled_faces": atom["faces_count"],
         "relay": cfg["relay"],

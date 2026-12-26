@@ -94,8 +94,15 @@
     $("pw-warn").classList.toggle("show", !!st.must_change_admin_pass);
 
     const ab = $("adm-atom");
-    ab.textContent = st.atom_online ? ("Atom USB: Online (" + (st.atom_port || "CDC") + ")") : "Atom USB: Offline";
-    ab.className = "badge " + (st.atom_online ? "b-ok" : "b-err");
+    if (st.atom_online) {
+      const camTxt = st.atom_cam_ok ? "Cam OK" : "Cam ERR";
+      const audTxt = st.atom_audio ? "Audio OK" : "Audio OFF";
+      ab.textContent = "Atom USB: Online (" + (st.atom_port || "CDC") + " · " + camTxt + " · " + audTxt + ")";
+      ab.className = "badge " + (st.atom_cam_ok ? "b-ok" : "b-warn");
+    } else {
+      ab.textContent = "Atom USB: Offline";
+      ab.className = "badge b-err";
+    }
 
     const sb = $("adm-sched");
     if (st.lockdown) { sb.textContent = "Lockdown"; sb.className = "badge b-err"; }
@@ -412,6 +419,7 @@
       src.start(icNextTime);
       icNextTime += buf.duration;
     };
+    icWs.onerror = () => showMsg($("audio-msg"), "Lỗi kết nối WebSocket đàm thoại 2 chiều", "err");
     icWs.onclose = () => stopIntercom();
     try {
       icStream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true, noiseSuppression: true } });

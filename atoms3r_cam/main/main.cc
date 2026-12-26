@@ -90,9 +90,9 @@ class UsbCdcTransport {
     }
   }
 
-  void SendBytes(const uint8_t* data, size_t len) {
+  void SendBytes(const uint8_t* data, size_t len, TickType_t wait_ticks = pdMS_TO_TICKS(100)) {
     if (!tx_mutex_ || !data || len == 0 || !usb_serial_jtag_is_connected()) return;
-    if (xSemaphoreTake(tx_mutex_, pdMS_TO_TICKS(100)) == pdTRUE) {
+    if (xSemaphoreTake(tx_mutex_, wait_ticks) == pdTRUE) {
       WriteAllLocked(data, len);
       xSemaphoreGive(tx_mutex_);
     }
@@ -422,7 +422,8 @@ class FacePipeline {
 #endif
 };
 
-bool PowerOnAndInitCamera() {
+bool PowerOnAndInitCamera(esp_err_t* out_err = nullptr) {
+  if (out_err) *out_err = ESP_OK;
   // Mandatory AtomS3R-Cam power-on sequence (SPEC §2.3):
   // Drive CAM_PWDN (GPIO 18) Active LOW and delay >= 500ms before esp_camera_init()
   gpio_config_t pwdn_cfg{};
@@ -434,6 +435,7 @@ bool PowerOnAndInitCamera() {
 
   esp_err_t err = gpio_config(&pwdn_cfg);
   if (err != ESP_OK) {
+    if (out_err) *out_err = err;
     ESP_LOGE(kTag, "Failed to configure CAM_PWDN GPIO %d: %s",
              static_cast<int>(kCamPinPwdn), esp_err_to_name(err));
     return false;
@@ -472,6 +474,7 @@ bool PowerOnAndInitCamera() {
 
   err = esp_camera_init(&config);
   if (err != ESP_OK) {
+    if (out_err) *out_err = err;
     ESP_LOGE(kTag, "esp_camera_init failed: %s", esp_err_to_name(err));
     return false;
   }
@@ -504,6 +507,7 @@ struct AppContext {
   int64_t            last_face_denied_us = 0;
   bool               cam_ok = false;
   bool               pipeline_ok = false;
+  esp_err_t          cam_err = ESP_OK;
 };
 
 int64_t CurrentUtcEpochSec() {
@@ -529,11 +533,19 @@ std::string FormatStatusEvent(AppContext& ctx) {
     allowed = ctx.policy.EvaluateSchedule(epoch, synced, &today, &iso, &reason);
   }
 
-  char buf[576];
+  const unsigned iram_kb =
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024u);
+  const unsigned min_iram_kb =
+      static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024u);
+  const unsigned psram_kb =
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) / 1024u);
+
+  char buf[704];
   std::snprintf(
       buf, sizeof(buf),
-      "{\"evt\":\"status\",\"fw\":\"%s\",\"faces\":%u,\"cam_ok\":%s,"
+      "{\"evt\":\"status\",\"fw\":\"%s\",\"faces\":%u,\"cam_ok\":%s,\"cam_err\":\"%s\","
       "\"audio_ok\":%s,\"mic_on\":%s,\"vol\":%d,"
+      "\"iram_kb\":%u,\"min_iram_kb\":%u,\"psram_kb\":%u,"
       "\"relay_gpio\":%d,\"relay_active\":%u,\"pulse_ms\":%lu,\"relay_on\":%s,"
       "\"auto_unlock\":%s,\"lockdown\":%s,\"cooldown_ms\":%lu,\"min_conf\":%.2f,"
       "\"tz_min\":%d,\"time_synced\":%s,\"allowed_now\":%s,\"reason\":\"%s\","
@@ -541,9 +553,13 @@ std::string FormatStatusEvent(AppContext& ctx) {
       kFirmwareVersion,
       static_cast<unsigned>(ctx.store.Count()),
       ctx.cam_ok ? "true" : "false",
+      esp_err_to_name(ctx.cam_err),
       ctx.audio.IsAvailable() ? "true" : "false",
       ctx.audio.IsMicStreaming() ? "true" : "false",
       ctx.audio.GetVolume(),
+      iram_kb,
+      min_iram_kb,
+      psram_kb,
       ctx.relay.GpioNum(),
       static_cast<unsigned>(ctx.relay.ActiveLevel()),
       static_cast<unsigned long>(pol.relay_pulse_ms),
@@ -675,18 +691,6 @@ extern "C" void app_main(void) {
   // 3. Initialize USB-C Serial/JTAG CDC transport to NUC
   ctx.link.Init();
 
-  // 3b. Auto-detect & initialize Atomic Echo Base (ES8311 + PI4IOE5V6408 on GPIO 38/39 + I2S 5/6/7/8)
-  ctx.audio.Init(
-      [&](const int16_t* pcm, size_t samples) {
-        static std::vector<uint8_t> mic_frame;
-        if (GroveUartProto::BuildMicAudioFrame(pcm, samples, mic_frame)) {
-          ctx.link.SendBytes(mic_frame.data(), mic_frame.size());
-        }
-      },
-      [&](int rms) {
-        ctx.link.SendLine(GroveUartProto::FormatVoiceTrigger(rms));
-      });
-
   // 4. Load enrolled faces & camera rotation
   ctx.store.Init();
   ctx.rot_deg.store(LoadCamRotationDeg());
@@ -806,16 +810,31 @@ extern "C" void app_main(void) {
 
   jpgSetRgb565BE(true);
 
-  // 5. Power on GC0308 (GPIO 18 LOW >= 500ms) and initialize camera + esp-dl
-  ctx.cam_ok = PowerOnAndInitCamera();
+  // 5. Power on GC0308 (GPIO 18 LOW >= 500ms) and initialize camera (I2C_NUM_0) + esp-dl FIRST
+  //    so camera GDMA acquires contiguous Internal DMA SRAM before EchoAudio I2S/tasks start.
+  ctx.cam_ok = PowerOnAndInitCamera(&ctx.cam_err);
   if (ctx.cam_ok) {
     ctx.pipeline_ok = ctx.pipeline.Init();
   } else {
     ctx.link.SendLine(GroveUartProto::FormatErr("camera_init_failed"));
   }
 
-  // 6. Start USB-C CDC RX command handler task
-  xTaskCreatePinnedToCore(UsbRxTask, "usb_cdc_rx", 4096, &ctx, 5, nullptr, 0);
+  // 5b. Auto-detect & initialize Atomic Echo Base (I2C_NUM_1 GPIO 38/39 + I2S0 GPIO 5/6/7/8)
+  ctx.audio.Init(
+      [&](const int16_t* pcm, size_t samples) {
+        static std::vector<uint8_t> mic_frame;
+        if (mic_frame.capacity() < 1300) mic_frame.reserve(1300);
+        if (GroveUartProto::BuildMicAudioFrame(pcm, samples, mic_frame)) {
+          // Bounded wait so mic streaming never starves JSON control events (pong/unlock/status)
+          ctx.link.SendBytes(mic_frame.data(), mic_frame.size(), pdMS_TO_TICKS(15));
+        }
+      },
+      [&](int rms) {
+        ctx.link.SendLine(GroveUartProto::FormatVoiceTrigger(rms));
+      });
+
+  // 6. Start USB-C CDC RX command handler task on Core 1 (6KB stack in Internal RAM for NVS ops)
+  xTaskCreatePinnedToCore(UsbRxTask, "usb_cdc_rx", 6144, &ctx, 5, nullptr, 1);
 
   // 7. Announce readiness over USB-C
   proto.SendReady();

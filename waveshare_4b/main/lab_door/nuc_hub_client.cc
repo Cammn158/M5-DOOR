@@ -746,47 +746,105 @@ esp_err_t nuc_hub_enqueue_desk_lock(const char* actor) {
 
 // ---- 2-Way Intercom (Waveshare 4B <-> NUC Hub /ws/intercom <-> AtomS3R outside door) ----
 namespace {
+SemaphoreHandle_t s_ic_mtx = nullptr;
 esp_websocket_client_handle_t s_ic_ws = nullptr;
 TaskHandle_t s_ic_tx_task = nullptr;
 volatile bool s_ic_active = false;
+volatile bool s_ic_connected = false;
+
+void ensure_ic_mtx(void) {
+    if (!s_ic_mtx) s_ic_mtx = xSemaphoreCreateMutex();
+}
+
+void destroy_ic_ws_if_any(void) {
+    ensure_ic_mtx();
+    esp_websocket_client_handle_t ws = nullptr;
+    if (s_ic_mtx && xSemaphoreTake(s_ic_mtx, pdMS_TO_TICKS(500)) == pdTRUE) {
+        ws = s_ic_ws;
+        s_ic_ws = nullptr;
+        xSemaphoreGive(s_ic_mtx);
+    }
+    if (ws) {
+        esp_websocket_client_stop(ws);
+        esp_websocket_client_destroy(ws);
+    }
+}
 
 void intercom_ws_event_cb(void* /*arg*/, esp_event_base_t /*base*/, int32_t event_id, void* event_data) {
     auto* data = static_cast<esp_websocket_event_data_t*>(event_data);
-    if (event_id == WEBSOCKET_EVENT_DATA && data && data->op_code == 0x02 && data->data_len >= 2) {
+    if (event_id == WEBSOCKET_EVENT_CONNECTED) {
+        s_ic_connected = true;
+        ESP_LOGI(TAG, "2-way Intercom WS connected");
+    } else if (event_id == WEBSOCKET_EVENT_DATA && data && data->op_code == 0x02 && data->data_len >= 2) {
         if (s_ic_active) {
             board_audio_write_pcm(reinterpret_cast<const int16_t*>(data->data_ptr),
                                   static_cast<size_t>(data->data_len / 2), 30);
         }
+    } else if (event_id == WEBSOCKET_EVENT_ERROR) {
+        ESP_LOGW(TAG, "2-way Intercom WS error (http_status=%d)",
+                 data ? data->error_handle.esp_ws_handshake_status_code : -1);
     } else if (event_id == WEBSOCKET_EVENT_DISCONNECTED || event_id == WEBSOCKET_EVENT_CLOSED) {
+        ESP_LOGW(TAG, "2-way Intercom WS closed/disconnected");
+        s_ic_connected = false;
         s_ic_active = false;
-        xiaozhi_set_mic_paused(false);
     }
 }
 
 void intercom_tx_task_fn(void* /*arg*/) {
-    int16_t pcm[640];  // 40ms @ 16kHz mono
-    while (s_ic_active && s_ic_ws) {
+    constexpr size_t kPcmSamples = 640;  // 40ms @ 16kHz mono
+    auto* pcm = static_cast<int16_t*>(
+        heap_caps_malloc(kPcmSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!pcm) {
+        pcm = static_cast<int16_t*>(malloc(kPcmSamples * sizeof(int16_t)));
+    }
+    if (!pcm) {
+        ESP_LOGE(TAG, "Intercom PCM buffer alloc failed");
+        s_ic_active = false;
+    }
+
+    const int64_t connect_deadline_us = esp_timer_get_time() + 6000000LL;
+    while (s_ic_active) {
+        if (!s_ic_connected) {
+            if (esp_timer_get_time() >= connect_deadline_us) {
+                ESP_LOGW(TAG, "2-way Intercom WS connect timeout");
+                s_ic_active = false;
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(25));
+            continue;
+        }
         size_t got = 0;
-        if (board_audio_read_pcm(pcm, 640, &got, 80) == ESP_OK && got > 0) {
-            if (s_ic_active && esp_websocket_client_is_connected(s_ic_ws)) {
-                esp_websocket_client_send_bin(s_ic_ws, reinterpret_cast<const char*>(pcm),
+        if (board_audio_read_pcm(pcm, kPcmSamples, &got, 80) == ESP_OK && got > 0) {
+            esp_websocket_client_handle_t ws = s_ic_ws;
+            if (s_ic_active && s_ic_connected && ws && esp_websocket_client_is_connected(ws)) {
+                esp_websocket_client_send_bin(ws, reinterpret_cast<const char*>(pcm),
                                               static_cast<int>(got * sizeof(int16_t)), pdMS_TO_TICKS(100));
             }
         } else {
             vTaskDelay(pdMS_TO_TICKS(15));
         }
     }
+
+    if (pcm) free(pcm);
+    s_ic_connected = false;
+    destroy_ic_ws_if_any();
+    board_audio_flush_playback();
+    xiaozhi_set_mic_paused(false);
     s_ic_tx_task = nullptr;
+    ESP_LOGI(TAG, "2-way Intercom stopped & cleaned up");
     vTaskDelete(nullptr);
 }
 }  // namespace
 
 esp_err_t nuc_hub_intercom_start(void) {
-    if (s_ic_active) return ESP_OK;
+    ensure_ic_mtx();
+    if (s_ic_active || s_ic_tx_task != nullptr) return ESP_OK;
+
     HubConfig cfg{};
     if (nuc_hub_get_config(&cfg) != ESP_OK || !cfg.enabled || cfg.url[0] == '\0') {
         return ESP_ERR_INVALID_STATE;
     }
+    sanitize_hub_url(cfg.url);
 
     char ws_url[320] = {};
     if (std::strncmp(cfg.url, "https://", 8) == 0) {
@@ -802,25 +860,42 @@ esp_err_t nuc_hub_intercom_start(void) {
     wcfg.buffer_size = 2048;
     wcfg.task_stack = 6144;
     wcfg.network_timeout_ms = 5000;
+    wcfg.disable_auto_reconnect = true;
 #if __has_include("esp_crt_bundle.h")
     if (std::strncmp(ws_url, "wss://", 6) == 0) wcfg.crt_bundle_attach = esp_crt_bundle_attach;
 #endif
 
-    s_ic_ws = esp_websocket_client_init(&wcfg);
-    if (!s_ic_ws) return ESP_ERR_NO_MEM;
-    esp_websocket_register_events(s_ic_ws, WEBSOCKET_EVENT_ANY, intercom_ws_event_cb, nullptr);
+    destroy_ic_ws_if_any();
+    esp_websocket_client_handle_t ws = esp_websocket_client_init(&wcfg);
+    if (!ws) return ESP_ERR_NO_MEM;
+    if (s_ic_mtx && xSemaphoreTake(s_ic_mtx, pdMS_TO_TICKS(500)) == pdTRUE) {
+        s_ic_ws = ws;
+        xSemaphoreGive(s_ic_mtx);
+    } else {
+        esp_websocket_client_destroy(ws);
+        return ESP_ERR_TIMEOUT;
+    }
+
+    esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, intercom_ws_event_cb, nullptr);
     xiaozhi_set_mic_paused(true);
+    s_ic_connected = false;
     s_ic_active = true;
-    esp_err_t err = esp_websocket_client_start(s_ic_ws);
+    esp_err_t err = esp_websocket_client_start(ws);
     if (err != ESP_OK) {
         s_ic_active = false;
+        s_ic_connected = false;
         xiaozhi_set_mic_paused(false);
-        esp_websocket_client_destroy(s_ic_ws);
-        s_ic_ws = nullptr;
+        destroy_ic_ws_if_any();
         return err;
     }
-    xTaskCreatePinnedToCoreWithCaps(intercom_tx_task_fn, "ic_tx", 4096, nullptr, 4, &s_ic_tx_task, 0,
-                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (xTaskCreatePinnedToCoreWithCaps(intercom_tx_task_fn, "ic_tx", 6144, nullptr, 4, &s_ic_tx_task, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        s_ic_active = false;
+        s_ic_connected = false;
+        xiaozhi_set_mic_paused(false);
+        destroy_ic_ws_if_any();
+        return ESP_ERR_NO_MEM;
+    }
     board_audio_play_chime(ChimeType::TouchHold);
     ESP_LOGI(TAG, "2-way Intercom started -> %s", ws_url);
     return ESP_OK;
@@ -828,15 +903,16 @@ esp_err_t nuc_hub_intercom_start(void) {
 
 void nuc_hub_intercom_stop(void) {
     s_ic_active = false;
-    vTaskDelay(pdMS_TO_TICKS(60));
-    if (s_ic_ws) {
-        esp_websocket_client_stop(s_ic_ws);
-        esp_websocket_client_destroy(s_ic_ws);
-        s_ic_ws = nullptr;
+    s_ic_connected = false;
+    // Wait briefly for intercom_tx_task_fn to exit and clean up WS + audio; fallback if no task
+    for (int i = 0; i < 15 && s_ic_tx_task != nullptr; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
-    board_audio_flush_playback();
-    xiaozhi_set_mic_paused(false);
-    ESP_LOGI(TAG, "2-way Intercom stopped");
+    if (s_ic_tx_task == nullptr) {
+        destroy_ic_ws_if_any();
+        board_audio_flush_playback();
+        xiaozhi_set_mic_paused(false);
+    }
 }
 
 bool nuc_hub_intercom_is_active(void) { return s_ic_active; }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import hashlib
 import logging
 import os
@@ -52,13 +53,22 @@ class VoiceEngine:
         self._ic_lock = threading.Lock()
         self._ic_clients: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[bytes]]] = []
 
+        # Dedicated non-blocking TX queue for 2-way intercom audio -> AtomS3R speaker
+        self._ic_tx_lock = threading.Lock()
+        self._ic_tx_q: deque[bytes] = deque(maxlen=25)
+        self._ic_tx_evt = threading.Event()
+        self._ic_tx_thread = threading.Thread(target=self._intercom_tx_worker, name="intercom-tx", daemon=True)
+
     def start(self) -> None:
         if not self._speak_thread.is_alive():
             self._speak_thread.start()
+        if not self._ic_tx_thread.is_alive():
+            self._ic_tx_thread.start()
 
     def stop(self) -> None:
         self._stop_evt.set()
         self._speak_evt.set()
+        self._ic_tx_evt.set()
 
     # ---- Intercom WebSocket Fan-Out ----
     def register_intercom_client(self, loop: asyncio.AbstractEventLoop) -> asyncio.Queue[bytes]:
@@ -76,7 +86,10 @@ class VoiceEngine:
             self._ic_clients = [(lp, iq) for (lp, iq) in self._ic_clients if iq is not q]
             now_empty = len(self._ic_clients) == 0
         if now_empty and not self._is_recording():
+            with self._ic_tx_lock:
+                self._ic_tx_q.clear()
             self._bridge.set_mic(False, mode="intercom")
+            self._bridge.flush_audio()
             logger.info("All intercom clients closed -> disabled AtomS3R mic streaming")
 
     def has_intercom_clients(self) -> bool:
@@ -84,8 +97,24 @@ class VoiceEngine:
             return len(self._ic_clients) > 0
 
     def feed_intercom_to_atom(self, pcm16: bytes) -> None:
-        if pcm16:
-            self._bridge.send_speaker_pcm(pcm16, pace=False)
+        if not pcm16:
+            return
+        with self._ic_tx_lock:
+            self._ic_tx_q.append(pcm16)
+        self._ic_tx_evt.set()
+
+    def _intercom_tx_worker(self) -> None:
+        while not self._stop_evt.is_set():
+            self._ic_tx_evt.wait(timeout=0.5)
+            self._ic_tx_evt.clear()
+            while not self._stop_evt.is_set():
+                with self._ic_tx_lock:
+                    if not self._ic_tx_q:
+                        break
+                    chunk = self._ic_tx_q.popleft()
+                if not self._bridge.is_online():
+                    continue
+                self._bridge.send_speaker_pcm(chunk, pace=False)
 
     # ---- Incoming Mic PCM from AtomS3R-Cam ----
     def on_atom_mic_pcm(self, pcm16: bytes) -> None:
