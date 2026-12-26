@@ -161,6 +161,8 @@ bool create_afe_instance(char* wn_model, uint8_t sensitivity, bool enable_wn) {
     cfg->se_init = false;
     cfg->vad_init = true;
     cfg->vad_mode = VAD_MODE_2;
+    cfg->vad_min_speech_ms = 128;
+    cfg->vad_min_noise_ms = 350;
     cfg->wakenet_init = (wn_model != nullptr);
     cfg->wakenet_model_name = wn_model;
     cfg->wakenet_model_name_2 = nullptr;

@@ -240,6 +240,11 @@ bool s_dock_applied_np = false;
 bool s_dock_applied_vad = false;
 bool s_sub_card_expanded = false;
 uint32_t s_sub_pill_border_hex = 0xFFFFFFFFU;
+uint32_t s_sub_lbl_color_hex = 0xFFFFFFFFU;
+uint32_t s_pill_last_dot_hex = 0xFFFFFFFFU;
+const char* s_pill_last_txt = nullptr;
+uint8_t s_ctx_last_mode = 0xFFU;
+char s_ctx_last_text[144] = {};
 
 int64_t s_idle_since_ms = 0;
 uint8_t s_last_hint_idx = 0xFFU;
@@ -375,6 +380,7 @@ bool is_light_bg(uint32_t bg_hex) {
 }
 
 void apply_chrome_contrast(uint32_t bg_hex) {
+    s_sub_lbl_color_hex = 0xFFFFFFFFU;
     const bool wx3d = is_wxrdie_style(s_cfg.style) && s_3d.ready;
     const bool light = is_light_bg(bg_hex);
     if (wx3d) {
@@ -425,8 +431,10 @@ void update_state_pill() {
         dot_hex = 0xF59E0B;
         txt = "Đang kết nối";
     } else if (s_xz_state == XiaozhiState::Listening) {
-        dot_hex = s_live_vad_speech ? 0x22C55E : s_cfg.listen_color;
-        txt = s_ptt_started ? "Đang giữ nói" : (s_live_vad_speech ? "Đã nhận giọng" : "Đang nghe");
+        const bool closing = !s_ptt_started && xiaozhi_is_closing_turn();
+        dot_hex = closing ? 0x38BDF8 : (s_live_vad_speech ? 0x22C55E : s_cfg.listen_color);
+        txt = s_ptt_started ? "Đang giữ nói"
+                            : (closing ? "Đang chốt câu..." : (s_live_vad_speech ? "Đã nhận giọng" : "Đang nghe"));
     } else if (s_xz_state == XiaozhiState::Thinking) {
         dot_hex = s_cfg.think_color;
         txt = s_tool_active ? "Đang thao tác" : "Đang suy nghĩ";
@@ -440,48 +448,66 @@ void update_state_pill() {
         dot_hex = 0xEF4444;
         txt = "Mất kết nối";
     }
-    lv_obj_set_style_bg_color(s_state_dot, lv_color_hex(dot_hex), 0);
-    lv_label_set_text(s_lbl_state, txt);
+    if (dot_hex != s_pill_last_dot_hex) {
+        s_pill_last_dot_hex = dot_hex;
+        lv_obj_set_style_bg_color(s_state_dot, lv_color_hex(dot_hex), 0);
+    }
+    if (s_pill_last_txt == nullptr || std::strcmp(s_pill_last_txt, txt) != 0) {
+        s_pill_last_txt = txt;
+        lv_label_set_text(s_lbl_state, txt);
+    }
 }
 
 void update_context_chip(int64_t t_ms) {
     if (!s_ctx_chip || !s_lbl_ctx) return;
     const bool show_tool = (s_tool_active || (s_tool_hold_until_ms > 0 && t_ms < s_tool_hold_until_ms)) &&
                            s_tool_label[0] != '\0';
+    uint8_t mode = 0;
+    char buf[144] = {};
+    uint32_t bg_hex = 0x0F172A;
+    uint32_t bd_hex = 0x38BDF8;
+    uint32_t tx_hex = 0xBAE6FD;
+
     if (show_tool) {
-        set_visible(s_ctx_chip, true);
-        lv_obj_set_style_bg_color(s_ctx_chip, lv_color_hex(0x1E293B), 0);
-        lv_obj_set_style_border_color(s_ctx_chip, lv_color_hex(0xF59E0B), 0);
-        lv_obj_set_style_text_color(s_lbl_ctx, lv_color_hex(0xFDE68A), 0);
-        lv_label_set_text(s_lbl_ctx, s_tool_label);
+        mode = 1;
+        bg_hex = 0x1E293B;
+        bd_hex = 0xF59E0B;
+        tx_hex = 0xFDE68A;
+        std::snprintf(buf, sizeof(buf), "%s", s_tool_label);
+    } else {
+        if (s_tool_hold_until_ms > 0 && t_ms >= s_tool_hold_until_ms) {
+            s_tool_hold_until_ms = 0;
+            s_tool_label[0] = '\0';
+        }
+        if ((s_xz_state == XiaozhiState::Thinking || s_xz_state == XiaozhiState::Speaking) &&
+            !s_now_playing && s_last_stt_text[0] != '\0') {
+            mode = 2;
+            std::snprintf(buf, sizeof(buf), "Bạn: %s", s_last_stt_text);
+        } else if (s_xz_state == XiaozhiState::Idle && s_last_act_pending && s_last_act_code[0] != '\0') {
+            mode = 3;
+            bg_hex = 0x451A03;
+            bd_hex = 0xF59E0B;
+            tx_hex = 0xFEF3C7;
+            std::snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " Mã kích hoạt: %s • Chạm góc phải mở QR", s_last_act_code);
+        }
+    }
+
+    if (mode == 0) {
+        set_visible(s_ctx_chip, false);
+        s_ctx_last_mode = 0;
         return;
     }
-    if (s_tool_hold_until_ms > 0 && t_ms >= s_tool_hold_until_ms) {
-        s_tool_hold_until_ms = 0;
-        s_tool_label[0] = '\0';
+    set_visible(s_ctx_chip, true);
+    if (mode != s_ctx_last_mode) {
+        lv_obj_set_style_bg_color(s_ctx_chip, lv_color_hex(bg_hex), 0);
+        lv_obj_set_style_border_color(s_ctx_chip, lv_color_hex(bd_hex), 0);
+        lv_obj_set_style_text_color(s_lbl_ctx, lv_color_hex(tx_hex), 0);
     }
-    if ((s_xz_state == XiaozhiState::Thinking || s_xz_state == XiaozhiState::Speaking) &&
-        !s_now_playing && s_last_stt_text[0] != '\0') {
-        char buf[144];
-        std::snprintf(buf, sizeof(buf), "Bạn: %s", s_last_stt_text);
-        set_visible(s_ctx_chip, true);
-        lv_obj_set_style_bg_color(s_ctx_chip, lv_color_hex(0x0F172A), 0);
-        lv_obj_set_style_border_color(s_ctx_chip, lv_color_hex(0x38BDF8), 0);
-        lv_obj_set_style_text_color(s_lbl_ctx, lv_color_hex(0xBAE6FD), 0);
+    if (mode != s_ctx_last_mode || std::strcmp(s_ctx_last_text, buf) != 0) {
+        std::snprintf(s_ctx_last_text, sizeof(s_ctx_last_text), "%s", buf);
         lv_label_set_text(s_lbl_ctx, buf);
-        return;
     }
-    if (s_xz_state == XiaozhiState::Idle && s_last_act_pending && s_last_act_code[0] != '\0') {
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " Mã kích hoạt: %s • Chạm góc phải mở QR", s_last_act_code);
-        set_visible(s_ctx_chip, true);
-        lv_obj_set_style_bg_color(s_ctx_chip, lv_color_hex(0x451A03), 0);
-        lv_obj_set_style_border_color(s_ctx_chip, lv_color_hex(0xF59E0B), 0);
-        lv_obj_set_style_text_color(s_lbl_ctx, lv_color_hex(0xFEF3C7), 0);
-        lv_label_set_text(s_lbl_ctx, buf);
-        return;
-    }
-    set_visible(s_ctx_chip, false);
+    s_ctx_last_mode = mode;
 }
 
 void update_action_dock(bool force) {
@@ -598,7 +624,11 @@ void sync_chrome_visibility() {
                 lv_obj_set_style_border_color(s_sub_pill, lv_color_hex(border_hex), 0);
                 lv_obj_set_style_border_opa(s_sub_pill, LV_OPA_70, 0);
             }
-            lv_obj_set_style_text_color(s_lbl_sub, lv_color_hex(s_now_playing ? 0x6EE7B7U : 0xF8FAFCU), 0);
+            const uint32_t sub_col = s_now_playing ? 0x6EE7B7U : 0xF8FAFCU;
+            if (sub_col != s_sub_lbl_color_hex) {
+                s_sub_lbl_color_hex = sub_col;
+                lv_obj_set_style_text_color(s_lbl_sub, lv_color_hex(sub_col), 0);
+            }
         } else {
             if (s_sub_card_expanded) {
                 s_sub_card_expanded = false;
@@ -1534,7 +1564,7 @@ void layout_wxrdie_mouth(bool visible, XiaozhiState st, XiaozhiEmotion emo, uint
     const bool use_pacifier = s_3d.ready &&
                               (st == XiaozhiState::Idle) &&
                               (emo == XiaozhiEmotion::Sleepy ||
-                               (emo == XiaozhiEmotion::Neutral && (focus_on || ui_lcd_is_night_mode())));
+                               (emo == XiaozhiEmotion::Neutral && focus_on));
     if (use_pacifier && s_pacifier_img) {
         set_visible(s_mouth.cavity, false);
         int pw = static_cast<int>(s_3d.pacifier.header.w);
@@ -1811,6 +1841,11 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         xiaozhi_on_touch_press();
     }
 
+    // Freeze redraws (0 FPS) after the first Connecting frame so Core 0, L1 caches, and PSRAM stay free for TLS
+    if (s_xz_state == XiaozhiState::Connecting && s_prev_xz_state == XiaozhiState::Connecting) {
+        return;
+    }
+
     if (s_emotion != XiaozhiEmotion::Neutral && s_emotion_until_ms > 0 && t_ms >= s_emotion_until_ms) {
         s_emotion = XiaozhiEmotion::Neutral;
         s_emotion_src = EmotionSource::None;
@@ -1819,13 +1854,12 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
     }
 
     // Priority State Machine:
-    // (1) Hard Overrides: DoorUiEvent > XiaozhiState != Idle > Focus/Night Pacifier > User Poke / Admin Test
-    // (2) Ambient Acoustic Reaction (Idle only, with cooldown/hysteresis)
+    // (1) Hard Overrides: DoorUiEvent > XiaozhiState != Idle > Focus Pacifier > User Poke / Admin Test
+    // (2) Ambient Acoustic Reaction (Idle only, active day & night unless Focus Mode is on)
     // (3) Weighted Idle Mood Cycling (6-12s natural transitions)
     uint32_t amb_focus_rem = 0;
     const bool focus_on = ui_lcd_get_focus_state(&amb_focus_rem);
-    const bool night_on = ui_lcd_is_night_mode();
-    const bool ambient_allowed = (s_xz_state == XiaozhiState::Idle) && !focus_on && !night_on;
+    const bool ambient_allowed = (s_xz_state == XiaozhiState::Idle) && !focus_on;
     ambient_audio_set_suppressed(!ambient_allowed || !s_amb_cfg.ambient_audio_enabled);
 
     if (!ambient_allowed) {
@@ -2035,6 +2069,9 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
     const float raw_mic = static_cast<float>(live_mic.rms_norm);
     s_live_mic_level = lerpf(s_live_mic_level, raw_mic, (raw_mic > s_live_mic_level) ? 0.55f : 0.22f);
     s_live_vad_speech = live_mic.vad_speech;
+    if (s_xz_state == XiaozhiState::Listening) {
+        update_state_pill();
+    }
 
     const float raw_spk = (s_xz_state == XiaozhiState::Speaking)
                               ? static_cast<float>(board_audio_get_playback_level())
@@ -2068,10 +2105,13 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         h_r = h_l;
     }
 
-    if (s_xz_state == XiaozhiState::Listening || s_xz_state == XiaozhiState::Connecting) {
-        int mic_boost = (static_cast<int>(s_live_mic_level) / 25) * 3;
+    if (s_xz_state == XiaozhiState::Listening) {
+        int mic_boost = (static_cast<int>(s_live_mic_level) / 34) * 2;
         w_l = w_r = std::min(182, base_w + 10 + mic_boost);
         h_l = h_r = std::min(200, base_h + 12 + mic_boost);
+    } else if (s_xz_state == XiaozhiState::Connecting) {
+        w_l = w_r = std::min(182, base_w + 10);
+        h_l = h_r = std::min(200, base_h + 12);
     } else if (s_xz_state == XiaozhiState::FollowUp) {
         w_l = w_r = std::min(182, base_w + 6);
         h_l = h_r = std::min(200, base_h + 6);
@@ -2134,12 +2174,10 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         default: {
             uint32_t frem = 0;
             const bool fon = ui_lcd_get_focus_state(&frem);
-            if (is_wxrdie_style(s_cfg.style) && s_xz_state == XiaozhiState::Idle && (fon || ui_lcd_is_night_mode())) {
+            if (is_wxrdie_style(s_cfg.style) && s_xz_state == XiaozhiState::Idle && fon) {
                 // IMG_3349 pacifier DND pose: one eye closed plumply, the other half-lidded chill
                 top_lid_l = (h_l * 34) / 100;
                 h_r = std::max(18, base_h / 7);
-            } else if (ui_lcd_is_night_mode() && s_xz_state == XiaozhiState::Idle) {
-                top_lid_l = top_lid_r = (h_l * 26) / 100;
             }
             break;
         }
@@ -2309,15 +2347,12 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
 
     layout_wxrdie_mouth(wxrdie, s_xz_state, s_emotion, amp, gx);
 
-    if (s_cfg.show_voice_fx &&
-        (s_xz_state == XiaozhiState::Listening || s_xz_state == XiaozhiState::Connecting)) {
-        const int mic_pulse = (static_cast<int>(s_live_mic_level) / 10) * 2;
-        int span_w = (wxrdie3 ? 436 : ((right_cx - left_cx) + base_w + 56)) + mic_pulse;
+    if (s_cfg.show_voice_fx && s_xz_state == XiaozhiState::Listening) {
+        // Keep halo geometry fixed to avoid invalidating a 464x264 rect over 3D eye assets every frame
+        int span_w = wxrdie3 ? 436 : ((right_cx - left_cx) + base_w + 56);
         int hw = std::clamp(span_w, 260, 464);
-        int hh = std::clamp(base_h + 60 + mic_pulse, 150, 264);
-        uint32_t h_col = (s_xz_state == XiaozhiState::Connecting)
-                             ? kEmotionAmber
-                             : (s_live_vad_speech ? 0x22C55EU : s_cfg.listen_color);
+        int hh = std::clamp(base_h + 60, 150, 264);
+        uint32_t h_col = s_live_vad_speech ? 0x22C55EU : s_cfg.listen_color;
         lv_opa_t h_opa = s_live_vad_speech ? LV_OPA_COVER : LV_OPA_60;
         set_visible(s_halo, true);
         set_geom(s_halo, s_halo_g, 240 - hw / 2, eye_cy - hh / 2, hw, hh);

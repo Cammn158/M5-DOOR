@@ -7,6 +7,7 @@
 
 #include "cJSON.h"
 #include "door_schedule.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -25,7 +26,7 @@ constexpr const char* DEFAULT_LOG_PATH = "/data/access_log.jsonl";
 
 SemaphoreHandle_t s_mutex = nullptr;
 TaskHandle_t s_flush_task = nullptr;
-AccessLogEntry s_ring[LOG_MAX_ENTRIES]{};
+EXT_RAM_BSS_ATTR AccessLogEntry s_ring[LOG_MAX_ENTRIES];
 size_t s_head = 0;
 size_t s_count = 0;
 std::string s_log_path = DEFAULT_LOG_PATH;
@@ -92,7 +93,7 @@ void load_from_file_locked(void) {
 
 void persist_snapshot_async(void) {
     // Copy ring under short lock so flash I/O never blocks unlock/HTTP callers
-    static AccessLogEntry snap[LOG_MAX_ENTRIES];
+    EXT_RAM_BSS_ATTR static AccessLogEntry snap[LOG_MAX_ENTRIES];
     size_t count = 0;
     std::string path;
     xSemaphoreTake(s_mutex, portMAX_DELAY);

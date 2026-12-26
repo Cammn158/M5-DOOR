@@ -11,6 +11,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "lab_door/nuc_hub_client.h"
 #include "net_portal/dns_captive_server.h"
 #include "net_portal/wifi_dual_manager.h"
 #include "ui_lcd_bridge.h"
@@ -60,6 +61,14 @@ void cb_on_emotion_change(XiaozhiEmotion emotion) {
 
 void cb_on_tool_activity(const char* tool_name, bool active) {
     Application::GetInstance().OnXiaozhiToolActivity(tool_name, active);
+}
+
+bool cb_is_sta_connected(void) {
+    return wifi_dual_is_sta_connected();
+}
+
+void cb_on_prepare_network(void) {
+    nuc_hub_release_sync_socket();
 }
 
 void cb_on_door_event(DoorUiEvent evt, const char* actor, const char* detail) {
@@ -122,6 +131,8 @@ esp_err_t Application::Init() {
     cbs.on_state_change = cb_on_state_change;
     cbs.on_emotion_change = cb_on_emotion_change;
     cbs.on_tool_activity = cb_on_tool_activity;
+    cbs.is_sta_connected = cb_is_sta_connected;
+    cbs.on_prepare_network = cb_on_prepare_network;
 
     esp_err_t err = xiaozhi_bridge_init(&cbs);
     if (err != ESP_OK) {

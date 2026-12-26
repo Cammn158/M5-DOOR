@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -207,7 +208,8 @@ esp_err_t dns_captive_start(void) {
 
     s_sock = sock;
     s_running = true;
-    BaseType_t ok = xTaskCreate(dns_task, "dns_captive", 4096, nullptr, 4, &s_task);
+    BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        dns_task, "dns_captive", 4096, nullptr, 3, &s_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (ok != pdPASS) {
         s_running = false;
         close(s_sock);

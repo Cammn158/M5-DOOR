@@ -44,8 +44,9 @@ constexpr uint32_t HUB_CFG_MAGIC = 0x4E554348U;
 constexpr uint32_t HUB_CFG_VERSION = 1;
 constexpr const char* DEFAULT_HUB_TOKEN = "aclab-m5-sync-2026";
 constexpr size_t MAX_HTTP_RESP_BYTES = 4096;
-constexpr uint32_t SYNC_INTERVAL_MS = 8000;
+constexpr uint32_t SYNC_INTERVAL_MS = 20000;
 constexpr int HTTPS_MIN_TIMEOUT_MS = 6000;
+constexpr int HTTPS_BG_SYNC_TIMEOUT_MS = 3500;
 constexpr int HTTP_MIN_TIMEOUT_MS = 2500;
 
 struct PersistedHubConfig {
@@ -89,9 +90,9 @@ struct PersistentHttpClient {
         last_token.clear();
     }
 
-    void invalidate() {
+    void invalidate(uint32_t wait_ms = 500) {
         ensure_mtx();
-        if (mtx && xSemaphoreTake(mtx, pdMS_TO_TICKS(500)) == pdTRUE) {
+        if (mtx && xSemaphoreTake(mtx, pdMS_TO_TICKS(wait_ms)) == pdTRUE) {
             reset_locked();
             xSemaphoreGive(mtx);
         }
@@ -226,9 +227,12 @@ esp_err_t perform_hub_http(PersistentHttpClient& pool,
     char full_url[224] = {};
     std::snprintf(full_url, sizeof(full_url), "%s%s", cfg.url, path);
 
+    const bool is_bg_sync = (&pool == &s_sync_http);
     const bool is_https = (std::strncmp(full_url, "https://", 8) == 0);
-    const int min_timeout = is_https ? HTTPS_MIN_TIMEOUT_MS : HTTP_MIN_TIMEOUT_MS;
-    const int eff_timeout = (timeout_ms < min_timeout) ? min_timeout : timeout_ms;
+    const int min_timeout = is_https ? (is_bg_sync ? HTTPS_BG_SYNC_TIMEOUT_MS : HTTPS_MIN_TIMEOUT_MS)
+                                     : HTTP_MIN_TIMEOUT_MS;
+    const int eff_timeout = (is_bg_sync && is_https) ? HTTPS_BG_SYNC_TIMEOUT_MS
+                                                     : ((timeout_ms < min_timeout) ? min_timeout : timeout_ms);
 
     pool.ensure_mtx();
     if (!pool.mtx) return ESP_ERR_NO_MEM;
@@ -281,8 +285,8 @@ esp_err_t perform_hub_http(PersistentHttpClient& pool,
 
     pool.resp_buf.body.clear();
     esp_err_t err = esp_http_client_perform(pool.handle);
-    if (err != ESP_OK) {
-        // Stale keep-alive socket? Reset and retry once immediately
+    if (err != ESP_OK && !(is_bg_sync && xiaozhi_is_session_busy())) {
+        // Stale keep-alive socket? Reset and retry once immediately (abort if Xiaozhi woke up)
         pool.reset_locked();
         esp_http_client_config_t hcfg{};
         hcfg.url = full_url;
@@ -723,6 +727,10 @@ esp_err_t nuc_hub_sync_once(void) {
 
 void nuc_hub_request_sync_now(void) {
     s_force_sync_now = true;
+}
+
+void nuc_hub_release_sync_socket(void) {
+    s_sync_http.invalidate(40);
 }
 
 esp_err_t nuc_hub_enqueue_desk_unlock(const char* actor) {

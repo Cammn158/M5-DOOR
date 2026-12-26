@@ -44,6 +44,8 @@ struct XiaozhiReadOnlyCallbacks {
     void (*on_state_change)(XiaozhiState state, const char* subtitle);
     void (*on_emotion_change)(XiaozhiEmotion emotion);
     void (*on_tool_activity)(const char* tool_name, bool active);
+    bool (*is_sta_connected)(void);
+    void (*on_prepare_network)(void);
 };
 
 struct XiaozhiDeviceInfo {
@@ -58,6 +60,7 @@ esp_err_t xiaozhi_bridge_init(const XiaozhiReadOnlyCallbacks* cbs);
 XiaozhiState xiaozhi_get_state(void);
 bool xiaozhi_is_connected(void);
 bool xiaozhi_is_session_busy(void);
+bool xiaozhi_is_closing_turn(void);
 bool xiaozhi_is_wake_word_active(void);
 void xiaozhi_get_device_info(XiaozhiDeviceInfo* out);
 void xiaozhi_trigger_reconnect(void);

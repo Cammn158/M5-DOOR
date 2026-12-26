@@ -23,6 +23,8 @@ constexpr const char* TAG = "wifi_dual";
 constexpr uint8_t AP_MAX_CONN = 4;
 constexpr uint8_t AP_CHANNEL = 6;
 constexpr int STA_FALLBACK_RETRIES = 3;
+// 18.0 dBm (72 * 0.25 dBm): improves 2.4 GHz uplink margin while staying below 20 dBm USB peak droop
+constexpr int8_t STA_MAX_TX_POWER_QDBM = 72;
 
 SemaphoreHandle_t s_mutex = nullptr;
 SemaphoreHandle_t s_sntp_sem = nullptr;
@@ -250,7 +252,7 @@ void wifi_event_handler(void* /*arg*/, esp_event_base_t event_base, int32_t even
         switch (event_id) {
             case WIFI_EVENT_STA_START:
                 esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
-                esp_wifi_set_max_tx_power(80);
+                esp_wifi_set_max_tx_power(STA_MAX_TX_POWER_QDBM);
                 if (s_cfg.sta_enabled && s_cfg.sta_ssid[0] != '\0') {
                     esp_wifi_connect();
                 }
@@ -304,7 +306,9 @@ void wifi_event_handler(void* /*arg*/, esp_event_base_t event_base, int32_t even
                 s_ap_active = true;
                 // Disable modem power-save while SoftAP is running so phones never miss DHCP/DNS/HTTP
                 esp_wifi_set_ps(WIFI_PS_NONE);
-                ESP_LOGI(TAG, "SoftAP started: SSID='%s' IP=%s (PS=NONE)", s_cfg.ap_ssid, s_ap_ip);
+                // Keep SoftAP on HT20 to prevent ap:<ch,2> 40 MHz vs sta:<ch,0> 20 MHz interference
+                esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+                ESP_LOGI(TAG, "SoftAP started: SSID='%s' IP=%s (PS=NONE, BW20)", s_cfg.ap_ssid, s_ap_ip);
                 break;
 
             case WIFI_EVENT_AP_STOP:
@@ -349,17 +353,28 @@ void wifi_event_handler(void* /*arg*/, esp_event_base_t event_base, int32_t even
         // Always disable modem power-save in STA mode for low-latency NUC Hub & Xiaozhi audio
         esp_wifi_set_ps(WIFI_PS_NONE);
         esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
-        esp_wifi_set_max_tx_power(80);
+        esp_wifi_set_max_tx_power(STA_MAX_TX_POWER_QDBM);
 
         if ((s_cfg.ap_mode == 1 || s_cfg.ap_mode == 2) && s_ap_active) {
             ESP_LOGI(TAG, "ap_mode=%u and STA connected -> disabling SoftAP", s_cfg.ap_mode);
             if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
                 esp_wifi_set_mode(WIFI_MODE_STA);
                 esp_wifi_set_ps(WIFI_PS_NONE);
+                esp_wifi_set_max_tx_power(STA_MAX_TX_POWER_QDBM);
                 s_ap_active = false;
                 xSemaphoreGive(s_mutex);
             }
         }
+
+        wifi_ap_record_t ap = {};
+        wifi_mode_t cur_mode = WIFI_MODE_NULL;
+        int8_t tx_pwr = 0;
+        esp_wifi_get_mode(&cur_mode);
+        esp_wifi_get_max_tx_power(&tx_pwr);
+        int rssi = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) ? static_cast<int>(ap.rssi) : 0;
+        ESP_LOGI(TAG, "STA RF state: mode=%d ap_mode=%u ch=%u rssi=%d tx_pwr=%.2fdBm",
+                 static_cast<int>(cur_mode), s_cfg.ap_mode,
+                 static_cast<unsigned>(ap.primary), rssi, tx_pwr * 0.25f);
     }
 }
 
@@ -433,7 +448,7 @@ esp_err_t wifi_dual_init(const WifiConfig* cfg) {
     if (err != ESP_OK) {
         return err;
     }
-    esp_wifi_set_max_tx_power(80);
+    esp_wifi_set_max_tx_power(STA_MAX_TX_POWER_QDBM);
 
     s_initialized = true;
     return ESP_OK;

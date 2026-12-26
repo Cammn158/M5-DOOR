@@ -216,7 +216,7 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
             if (g_cur_face != UiFace::Eyes && !screen_qr_is_open() && !screen_quick_drawer_is_open()) {
                 g_ai_return_face = g_cur_face;
                 g_ai_auto_switched = true;
-                switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_FADE_IN, 140);
+                switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_NONE, 0);
             }
         } else if (snap.xz_state == XiaozhiState::Idle) {
             if (g_ai_auto_switched && g_cur_face == UiFace::Eyes) {

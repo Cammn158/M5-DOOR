@@ -10,6 +10,7 @@
 #include "driver/i2s_tdm.h"
 #include "es7210_adc.h"
 #include "es8311_codec.h"
+#include "esp_attr.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_heap_caps.h"
@@ -450,8 +451,9 @@ esp_err_t ws4b_audio_init(i2c_master_bus_handle_t i2c_bus) {
     in_fs.sample_rate = AUDIO_SAMPLE_RATE_HZ;
     ESP_ERROR_CHECK(esp_codec_dev_open(s_input_dev, &in_fs));
     // Boost MIC1 (channel 0) to 30dB; MIC3 (channel 2) is ES8311 DAC loopback AEC ref
-    esp_codec_dev_set_in_channel_gain(s_input_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), 30.0f);
-    esp_codec_dev_set_in_channel_gain(s_input_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), 18.0f);
+    int rc0 = esp_codec_dev_set_in_channel_gain(s_input_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), 30.0f);
+    int rc2 = esp_codec_dev_set_in_channel_gain(s_input_dev, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2), 18.0f);
+    ESP_LOGI(TAG, "ES7210 gain set: ch0=30dB(rc=%d) ch2=18dB(rc=%d)", rc0, rc2);
 
     // 4. Launch dedicated high-priority audio playback task on Core 1 (PSRAM stack frees internal DRAM for WSS TLS)
     xTaskCreatePinnedToCoreWithCaps(audio_playback_task, "audio_out", 4096, nullptr, 6, &s_play_task, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -505,9 +507,32 @@ esp_err_t ws4b_audio_read_ref_pcm(int16_t* dst, size_t frames, size_t* out_frame
     int bytes = static_cast<int>(frames * 4 * sizeof(int16_t));
     int rc = esp_codec_dev_read(s_input_dev, s_tdm_buf, bytes);
     if (rc == ESP_CODEC_DEV_OK) {
+        static int32_t s_win_peak[4] = {};
+        static int64_t s_last_probe_ms = 0;
+        static bool s_baseline_logged = false;
         for (size_t i = 0; i < frames; ++i) {
+            for (int ch = 0; ch < 4; ++ch) {
+                int32_t v = s_tdm_buf[i * 4 + ch];
+                if (v < 0) v = -v;
+                if (v > s_win_peak[ch]) s_win_peak[ch] = v;
+            }
             dst[i * 2]     = s_tdm_buf[i * 4 + 0];  // MIC1
             dst[i * 2 + 1] = s_tdm_buf[i * 4 + 2];  // ES8311 DAC AEC loopback ref
+        }
+        int64_t t_ms = esp_timer_get_time() / 1000LL;
+        if (s_last_probe_ms == 0) {
+            s_last_probe_ms = t_ms;
+        } else if ((t_ms - s_last_probe_ms) >= 3000LL) {
+            int32_t pmax = std::max(std::max(s_win_peak[0], s_win_peak[1]),
+                                    std::max(s_win_peak[2], s_win_peak[3]));
+            if (!s_baseline_logged || pmax >= 350) {
+                s_baseline_logged = true;
+                ESP_LOGI(TAG, "ES7210 raw peak (3s): ch0=%ld ch1=%ld ch2=%ld ch3=%ld",
+                         static_cast<long>(s_win_peak[0]), static_cast<long>(s_win_peak[1]),
+                         static_cast<long>(s_win_peak[2]), static_cast<long>(s_win_peak[3]));
+            }
+            s_win_peak[0] = s_win_peak[1] = s_win_peak[2] = s_win_peak[3] = 0;
+            s_last_probe_ms = t_ms;
         }
     }
     xSemaphoreGive(s_rx_mtx);
@@ -525,7 +550,7 @@ esp_err_t ws4b_audio_read_pcm(int16_t* dst, size_t samples, size_t* out_read, ui
     if (samples == 0) return ESP_OK;
 
     // Read 2-ch interleaved [mic, ref] and extract channel 0 (mic)
-    static int16_t s_tmp[1024 * 2];
+    EXT_RAM_BSS_ATTR static int16_t s_tmp[1024 * 2];
     size_t done = 0;
     while (done < samples) {
         size_t chunk = std::min<size_t>(1024, samples - done);
