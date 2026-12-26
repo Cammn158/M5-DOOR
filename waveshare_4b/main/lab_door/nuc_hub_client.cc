@@ -347,6 +347,7 @@ void nuc_sync_task_fn(void* /*arg*/) {
     while (s_running) {
         vTaskDelay(pdMS_TO_TICKS(100));
         if (!nuc_hub_is_enabled()) continue;
+        if (nuc_hub_intercom_is_active()) continue;
         if (!s_force_sync_now && xiaozhi_is_session_busy()) continue;
 
         const int64_t now_ms = esp_timer_get_time() / 1000LL;
@@ -865,6 +866,9 @@ esp_err_t nuc_hub_intercom_start(void) {
     if (std::strncmp(ws_url, "wss://", 6) == 0) wcfg.crt_bundle_attach = esp_crt_bundle_attach;
 #endif
 
+    // Release idle keep-alive TLS socket from nuc_sync so wss:// intercom has maximum RAM headroom
+    s_sync_http.invalidate();
+
     destroy_ic_ws_if_any();
     esp_websocket_client_handle_t ws = esp_websocket_client_init(&wcfg);
     if (!ws) return ESP_ERR_NO_MEM;
@@ -888,7 +892,8 @@ esp_err_t nuc_hub_intercom_start(void) {
         destroy_ic_ws_if_any();
         return err;
     }
-    if (xTaskCreatePinnedToCoreWithCaps(intercom_tx_task_fn, "ic_tx", 6144, nullptr, 4, &s_ic_tx_task, 0,
+    // 8KB PSRAM stack gives generous headroom for mbedtls_ssl_write over wss:// with zero internal RAM cost
+    if (xTaskCreatePinnedToCoreWithCaps(intercom_tx_task_fn, "ic_tx", 8192, nullptr, 4, &s_ic_tx_task, 0,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         s_ic_active = false;
         s_ic_connected = false;
@@ -897,7 +902,10 @@ esp_err_t nuc_hub_intercom_start(void) {
         return ESP_ERR_NO_MEM;
     }
     board_audio_play_chime(ChimeType::TouchHold);
-    ESP_LOGI(TAG, "2-way Intercom started -> %s", ws_url);
+    ESP_LOGI(TAG, "2-way Intercom started -> %s (free internal=%u B, psram=%u B)",
+             ws_url,
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
     return ESP_OK;
 }
 
