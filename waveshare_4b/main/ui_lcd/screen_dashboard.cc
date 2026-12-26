@@ -740,11 +740,20 @@ void screen_dashboard_set_xiaozhi_state(XiaozhiState state, const char* /*subtit
     s_xz_state = state;
     if (!s_lbl_talk) return;
     switch (state) {
+        case XiaozhiState::Connecting:
+            lv_label_set_text(s_lbl_talk, LV_SYMBOL_REFRESH "\nĐANG NỐI AI");
+            break;
         case XiaozhiState::Listening:
-            lv_label_set_text(s_lbl_talk, LV_SYMBOL_STOP "\nDỪNG NGHE");
+            lv_label_set_text(s_lbl_talk, LV_SYMBOL_OK "\nGỬI NGAY");
+            break;
+        case XiaozhiState::Thinking:
+            lv_label_set_text(s_lbl_talk, LV_SYMBOL_REFRESH "\nĐANG NGHĨ");
             break;
         case XiaozhiState::Speaking:
             lv_label_set_text(s_lbl_talk, LV_SYMBOL_CLOSE "\nNGẮT LỜI");
+            break;
+        case XiaozhiState::FollowUp:
+            lv_label_set_text(s_lbl_talk, LV_SYMBOL_AUDIO "\nNÓI TIẾP");
             break;
         default:
             lv_label_set_text(s_lbl_talk, LV_SYMBOL_AUDIO "\nNÓI VỚI AI");

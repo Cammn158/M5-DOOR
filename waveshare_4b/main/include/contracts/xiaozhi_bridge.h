@@ -16,6 +16,8 @@ enum class XiaozhiState {
     Thinking = 2,
     Speaking = 3,
     Error = 4,
+    Connecting = 5,
+    FollowUp = 6,
 };
 
 enum class XiaozhiEmotion {
@@ -41,6 +43,7 @@ struct XiaozhiReadOnlyCallbacks {
     esp_err_t (*lock_door)(const char* actor);
     void (*on_state_change)(XiaozhiState state, const char* subtitle);
     void (*on_emotion_change)(XiaozhiEmotion emotion);
+    void (*on_tool_activity)(const char* tool_name, bool active);
 };
 
 struct XiaozhiDeviceInfo {
@@ -66,6 +69,8 @@ void xiaozhi_trigger_reconnect(void);
 void xiaozhi_on_touch_press(void);
 void xiaozhi_on_touch_release(void);
 void xiaozhi_toggle_chat(void);
+void xiaozhi_cancel_turn(void);
+uint32_t xiaozhi_get_followup_remaining_ms(uint32_t* out_total_ms);
 
 esp_err_t xiaozhi_apply_runtime_config(const char* ota_url,
                                        const char* ws_url,

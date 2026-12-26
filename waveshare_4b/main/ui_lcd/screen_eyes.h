@@ -9,6 +9,7 @@
 
 lv_obj_t* screen_eyes_create(void);
 void screen_eyes_set_state(XiaozhiState state, const char* subtitle);
+void screen_eyes_set_tool_activity(const char* tool_name, bool active);
 void screen_eyes_set_emotion(XiaozhiEmotion emotion);
 void screen_eyes_test_emotion(XiaozhiEmotion emotion, uint32_t duration_ms);
 void screen_eyes_apply_config(const EyesConfig* cfg);

@@ -10,6 +10,7 @@
 esp_err_t ui_lcd_init(void);
 void ui_lcd_update_status(const DoorStatus* status, const BatteryStatus* batt);
 void ui_lcd_set_xiaozhi_state(XiaozhiState state, const char* subtitle);
+void ui_lcd_set_xiaozhi_tool(const char* tool_name, bool active);
 void ui_lcd_set_emotion(XiaozhiEmotion emotion);
 void ui_lcd_set_eyes_config(const EyesConfig* cfg);
 void ui_lcd_test_emotion(XiaozhiEmotion emotion, uint32_t duration_ms);

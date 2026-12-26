@@ -208,12 +208,13 @@ void ambient_audio_feed(const int16_t* pcm, size_t samples, bool vad_speech, boo
                                  ? 0U
                                  : static_cast<uint8_t>(std::min<int32_t>(100, (excess * 100) / std::max<int32_t>(floor * 4, 600)));
 
-    // If suppressed (Xiaozhi active or feature disabled), keep noise floor updated but skip emotion flags
+    // If suppressed (Xiaozhi active or feature disabled), keep noise floor + live mic VU/VAD updated, skip emotion flags
     if (s_suppressed.load(std::memory_order_relaxed)) {
         reset_detectors(t_ms);
         s_prev_rms2 = s_prev_rms1;
         s_prev_rms1 = rms;
-        publish_snapshot(rms_norm, 0, floor, vad_speech, kAmbientFlagNone, s_event_seq, t_ms);
+        const bool live_vad = vad_valid ? vad_speech : (rms_norm >= 18U && zcr >= 18U && zcr <= 190U);
+        publish_snapshot(rms_norm, 0, floor, live_vad, kAmbientFlagNone, s_event_seq, t_ms);
         return;
     }
 

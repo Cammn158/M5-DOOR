@@ -36,6 +36,10 @@ struct PendingUiUpdates {
     XiaozhiState xz_state = XiaozhiState::Idle;
     char xz_sub[160] = {};
 
+    bool dirty_tool = false;
+    char tool_name[48] = {};
+    bool tool_active = false;
+
     bool dirty_emotion = false;
     XiaozhiEmotion emotion = XiaozhiEmotion::Neutral;
 
@@ -78,6 +82,9 @@ lv_obj_t* g_clock_scr = nullptr;
 lv_obj_t* g_dash_scr = nullptr;
 UiFace g_cur_face = UiFace::Eyes;
 bool g_initialized = false;
+bool g_ai_auto_switched = false;
+UiFace g_ai_return_face = UiFace::Eyes;
+int64_t g_ai_return_at_ms = 0;
 
 DoorStatus g_cached_status = {};
 bool g_has_cached_status = false;
@@ -143,6 +150,7 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
     PendingUiUpdates snap = g_pending;
     g_pending.dirty_status = false;
     g_pending.dirty_xz = false;
+    g_pending.dirty_tool = false;
     g_pending.dirty_emotion = false;
     g_pending.dirty_eyes_cfg = false;
     g_pending.dirty_test_emotion = false;
@@ -172,10 +180,16 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
         screen_clock_refresh_indicators();
     }
     if (snap.dirty_show_dash) {
+        g_ai_auto_switched = false;
+        g_ai_return_at_ms = 0;
         switch_to_face(UiFace::Dashboard, LV_SCR_LOAD_ANIM_FADE_IN, 140);
     } else if (snap.dirty_show_clock) {
+        g_ai_auto_switched = false;
+        g_ai_return_at_ms = 0;
         switch_to_face(UiFace::Clock, LV_SCR_LOAD_ANIM_FADE_IN, 140);
     } else if (snap.dirty_show_eyes) {
+        g_ai_auto_switched = false;
+        g_ai_return_at_ms = 0;
         switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_FADE_IN, 140);
     }
     if (snap.dirty_status) {
@@ -194,6 +208,33 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
         screen_eyes_set_state(snap.xz_state, snap.xz_sub);
         screen_clock_set_xiaozhi_state(snap.xz_state);
         screen_dashboard_set_xiaozhi_state(snap.xz_state, snap.xz_sub);
+
+        const bool ai_engaging = (snap.xz_state == XiaozhiState::Connecting ||
+                                  snap.xz_state == XiaozhiState::Listening);
+        if (ai_engaging) {
+            g_ai_return_at_ms = 0;
+            if (g_cur_face != UiFace::Eyes && !screen_qr_is_open() && !screen_quick_drawer_is_open()) {
+                g_ai_return_face = g_cur_face;
+                g_ai_auto_switched = true;
+                switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_FADE_IN, 140);
+            }
+        } else if (snap.xz_state == XiaozhiState::Idle) {
+            if (g_ai_auto_switched && g_cur_face == UiFace::Eyes) {
+                g_ai_return_at_ms = now_ms() + 4500;
+            }
+        } else {
+            g_ai_return_at_ms = 0;
+        }
+    }
+    if (snap.dirty_tool) {
+        screen_eyes_set_tool_activity(snap.tool_name, snap.tool_active);
+    }
+    if (g_ai_auto_switched && g_ai_return_at_ms > 0 && now_ms() >= g_ai_return_at_ms) {
+        g_ai_return_at_ms = 0;
+        g_ai_auto_switched = false;
+        if (g_cur_face == UiFace::Eyes && !ui_lcd_is_idle_frozen() && !xiaozhi_is_session_busy()) {
+            switch_to_face(g_ai_return_face, LV_SCR_LOAD_ANIM_FADE_IN, 180);
+        }
     }
     if (snap.dirty_emotion) {
         screen_eyes_set_emotion(snap.emotion);
@@ -222,11 +263,15 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
 }  // namespace
 
 void ui_lcd_nav_next(void) {
+    g_ai_auto_switched = false;
+    g_ai_return_at_ms = 0;
     uint8_t idx = (static_cast<uint8_t>(g_cur_face) + 1U) % 3U;
     switch_to_face(static_cast<UiFace>(idx), LV_SCR_LOAD_ANIM_MOVE_LEFT, 140);
 }
 
 void ui_lcd_nav_prev(void) {
+    g_ai_auto_switched = false;
+    g_ai_return_at_ms = 0;
     uint8_t idx = (static_cast<uint8_t>(g_cur_face) + 2U) % 3U;
     switch_to_face(static_cast<UiFace>(idx), LV_SCR_LOAD_ANIM_MOVE_RIGHT, 140);
 }
@@ -345,10 +390,22 @@ void ui_lcd_compute_ambient_edge(XiaozhiState xz_state,
         *out_opa = LV_OPA_80;
         return;
     }
+    if (xz_state == XiaozhiState::Connecting) {
+        *out_show = true;
+        *out_color = 0xF59E0B;
+        *out_opa = ((t / 280) % 2 == 0) ? LV_OPA_COVER : LV_OPA_40;
+        return;
+    }
     if (xz_state == XiaozhiState::Listening) {
         *out_show = true;
         *out_color = listen_hex;
         *out_opa = LV_OPA_COVER;
+        return;
+    }
+    if (xz_state == XiaozhiState::FollowUp) {
+        *out_show = true;
+        *out_color = listen_hex;
+        *out_opa = ((t / 500) % 2 == 0) ? LV_OPA_80 : LV_OPA_30;
         return;
     }
     if (xz_state == XiaozhiState::Thinking) {
@@ -411,6 +468,15 @@ void ui_lcd_set_xiaozhi_state(XiaozhiState state, const char* subtitle) {
     g_pending.xz_state = state;
     std::snprintf(g_pending.xz_sub, sizeof(g_pending.xz_sub), "%s", subtitle ? subtitle : "");
     g_pending.dirty_xz = true;
+    xSemaphoreGive(g_ui_mtx);
+}
+
+void ui_lcd_set_xiaozhi_tool(const char* tool_name, bool active) {
+    if (!g_initialized || !g_ui_mtx) return;
+    xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
+    std::snprintf(g_pending.tool_name, sizeof(g_pending.tool_name), "%s", tool_name ? tool_name : "");
+    g_pending.tool_active = active;
+    g_pending.dirty_tool = true;
     xSemaphoreGive(g_ui_mtx);
 }
 

@@ -25,6 +25,7 @@ public:
     void OnDoorEvent(DoorUiEvent evt, const char* actor, const char* detail);
     void OnXiaozhiStateChanged(XiaozhiState state, const char* subtitle);
     void OnXiaozhiEmotionChanged(XiaozhiEmotion emotion);
+    void OnXiaozhiToolActivity(const char* tool_name, bool active);
     void NotifyUserInteraction();
     void NotifyManualBrightness(uint8_t percent);
     void RequestSaveBrightness(uint8_t percent);

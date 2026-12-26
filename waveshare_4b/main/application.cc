@@ -58,6 +58,10 @@ void cb_on_emotion_change(XiaozhiEmotion emotion) {
     Application::GetInstance().OnXiaozhiEmotionChanged(emotion);
 }
 
+void cb_on_tool_activity(const char* tool_name, bool active) {
+    Application::GetInstance().OnXiaozhiToolActivity(tool_name, active);
+}
+
 void cb_on_door_event(DoorUiEvent evt, const char* actor, const char* detail) {
     Application::GetInstance().OnDoorEvent(evt, actor, detail);
 }
@@ -87,6 +91,7 @@ Application& Application::GetInstance() {
 
 AppState Application::MapXiaozhiState(XiaozhiState state) {
     switch (state) {
+        case XiaozhiState::Connecting:
         case XiaozhiState::Listening: return AppState::Listening;
         case XiaozhiState::Thinking:  return AppState::Thinking;
         case XiaozhiState::Speaking:  return AppState::Speaking;
@@ -116,6 +121,7 @@ esp_err_t Application::Init() {
     cbs.lock_door = cb_lock_door;
     cbs.on_state_change = cb_on_state_change;
     cbs.on_emotion_change = cb_on_emotion_change;
+    cbs.on_tool_activity = cb_on_tool_activity;
 
     esp_err_t err = xiaozhi_bridge_init(&cbs);
     if (err != ESP_OK) {
@@ -305,7 +311,9 @@ void Application::OnDoorEvent(DoorUiEvent evt, const char* actor, const char* de
 }
 
 void Application::OnXiaozhiStateChanged(XiaozhiState state, const char* subtitle) {
-    if (state == XiaozhiState::Listening || state == XiaozhiState::Thinking || state == XiaozhiState::Speaking) {
+    if (state == XiaozhiState::Connecting || state == XiaozhiState::Listening ||
+        state == XiaozhiState::Thinking || state == XiaozhiState::Speaking ||
+        state == XiaozhiState::FollowUp) {
         NotifyUserInteraction();
     }
     ui_lcd_set_xiaozhi_state(state, subtitle);
@@ -320,6 +328,10 @@ void Application::OnXiaozhiStateChanged(XiaozhiState state, const char* subtitle
 
 void Application::OnXiaozhiEmotionChanged(XiaozhiEmotion emotion) {
     ui_lcd_set_emotion(emotion);
+}
+
+void Application::OnXiaozhiToolActivity(const char* tool_name, bool active) {
+    ui_lcd_set_xiaozhi_tool(tool_name, active);
 }
 
 void Application::UpdateNightAndFocus1s() {

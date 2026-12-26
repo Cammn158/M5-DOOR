@@ -163,10 +163,24 @@ AmbientEdge s_edge;
 
 lv_obj_t* s_lbl_clock = nullptr;
 lv_obj_t* s_lbl_badge = nullptr;
+lv_obj_t* s_state_pill = nullptr;
+lv_obj_t* s_state_dot = nullptr;
+lv_obj_t* s_lbl_state = nullptr;
+lv_obj_t* s_ctx_chip = nullptr;
+lv_obj_t* s_lbl_ctx = nullptr;
 lv_obj_t* s_lbl_sub = nullptr;
 lv_obj_t* s_lbl_hint = nullptr;
-lv_obj_t* s_btn_abort = nullptr;
-lv_obj_t* s_lbl_abort = nullptr;
+lv_obj_t* s_dock = nullptr;
+lv_obj_t* s_btn_dock_left = nullptr;
+lv_obj_t* s_lbl_dock_left = nullptr;
+lv_obj_t* s_btn_dock_main = nullptr;
+lv_obj_t* s_lbl_dock_main = nullptr;
+lv_obj_t* s_btn_dock_right = nullptr;
+lv_obj_t* s_lbl_dock_right = nullptr;
+lv_obj_t* s_prog_bg = nullptr;
+lv_obj_t* s_prog_fill = nullptr;
+ObjGeomCache s_prog_fill_g;
+uint32_t s_prog_fill_col = 0xFFFFFFFFU;
 lv_timer_t* s_anim_timer = nullptr;
 lv_timer_t* s_single_tap_timer = nullptr;
 
@@ -211,6 +225,21 @@ char s_last_act_code[16] = {};
 
 bool s_now_playing = false;
 char s_now_playing_title[160] = {};
+
+// AI conversation context & live audio smoothing
+char s_last_stt_text[128] = {};
+char s_tool_label[72] = {};
+bool s_tool_active = false;
+int64_t s_tool_hold_until_ms = 0;
+float s_live_mic_level = 0.0f;
+bool s_live_vad_speech = false;
+float s_smooth_speak_amp = 0.0f;
+uint8_t s_cached_vol_pct = 80;
+XiaozhiState s_dock_applied_state = XiaozhiState::Idle;
+bool s_dock_applied_np = false;
+bool s_dock_applied_vad = false;
+bool s_sub_card_expanded = false;
+uint32_t s_sub_pill_border_hex = 0xFFFFFFFFU;
 
 int64_t s_idle_since_ms = 0;
 uint8_t s_last_hint_idx = 0xFFU;
@@ -368,12 +397,169 @@ void apply_chrome_contrast(uint32_t bg_hex) {
     }
 }
 
+bool is_ai_active_state(XiaozhiState st) {
+    return st == XiaozhiState::Connecting || st == XiaozhiState::Listening ||
+           st == XiaozhiState::Thinking || st == XiaozhiState::Speaking ||
+           st == XiaozhiState::FollowUp || st == XiaozhiState::Error;
+}
+
+const char* format_mcp_tool_label(const char* tool_name) {
+    if (!tool_name || !tool_name[0]) return LV_SYMBOL_SETTINGS " Đang xử lý lệnh...";
+    if (std::strcmp(tool_name, "lab.unlock_door") == 0) return LV_SYMBOL_OK " Đang mở khóa cửa Lab...";
+    if (std::strcmp(tool_name, "lab.lock_door") == 0) return LV_SYMBOL_WARNING " Đang khóa cửa Lab...";
+    if (std::strcmp(tool_name, "lab.get_door_schedule") == 0) return LV_SYMBOL_LIST " Đang kiểm tra lịch mở cửa...";
+    if (std::strcmp(tool_name, "lab.get_system_status") == 0) return LV_SYMBOL_SETTINGS " Đang kiểm tra trạng thái Lab...";
+    if (std::strcmp(tool_name, "lab.ring_doorbell") == 0) return LV_SYMBOL_BELL " Đang bấm chuông gọi trong Lab...";
+    return LV_SYMBOL_SETTINGS " Đang chạy công cụ Lab...";
+}
+
+void update_state_pill() {
+    if (!s_state_pill || !s_state_dot || !s_lbl_state) return;
+    const bool show = is_ai_active_state(s_xz_state);
+    set_visible(s_state_pill, show);
+    if (!show) return;
+
+    uint32_t dot_hex = s_cfg.listen_color;
+    const char* txt = "Đang nghe";
+    if (s_xz_state == XiaozhiState::Connecting) {
+        dot_hex = 0xF59E0B;
+        txt = "Đang kết nối";
+    } else if (s_xz_state == XiaozhiState::Listening) {
+        dot_hex = s_live_vad_speech ? 0x22C55E : s_cfg.listen_color;
+        txt = s_ptt_started ? "Đang giữ nói" : (s_live_vad_speech ? "Đã nhận giọng" : "Đang nghe");
+    } else if (s_xz_state == XiaozhiState::Thinking) {
+        dot_hex = s_cfg.think_color;
+        txt = s_tool_active ? "Đang thao tác" : "Đang suy nghĩ";
+    } else if (s_xz_state == XiaozhiState::Speaking) {
+        dot_hex = s_now_playing ? 0x10B981 : s_cfg.speak_color;
+        txt = s_now_playing ? "Đang phát nhạc" : "Đang trả lời";
+    } else if (s_xz_state == XiaozhiState::FollowUp) {
+        dot_hex = 0x38BDF8;
+        txt = "Chờ hỏi tiếp";
+    } else if (s_xz_state == XiaozhiState::Error) {
+        dot_hex = 0xEF4444;
+        txt = "Mất kết nối";
+    }
+    lv_obj_set_style_bg_color(s_state_dot, lv_color_hex(dot_hex), 0);
+    lv_label_set_text(s_lbl_state, txt);
+}
+
+void update_context_chip(int64_t t_ms) {
+    if (!s_ctx_chip || !s_lbl_ctx) return;
+    const bool show_tool = (s_tool_active || (s_tool_hold_until_ms > 0 && t_ms < s_tool_hold_until_ms)) &&
+                           s_tool_label[0] != '\0';
+    if (show_tool) {
+        set_visible(s_ctx_chip, true);
+        lv_obj_set_style_bg_color(s_ctx_chip, lv_color_hex(0x1E293B), 0);
+        lv_obj_set_style_border_color(s_ctx_chip, lv_color_hex(0xF59E0B), 0);
+        lv_obj_set_style_text_color(s_lbl_ctx, lv_color_hex(0xFDE68A), 0);
+        lv_label_set_text(s_lbl_ctx, s_tool_label);
+        return;
+    }
+    if (s_tool_hold_until_ms > 0 && t_ms >= s_tool_hold_until_ms) {
+        s_tool_hold_until_ms = 0;
+        s_tool_label[0] = '\0';
+    }
+    if ((s_xz_state == XiaozhiState::Thinking || s_xz_state == XiaozhiState::Speaking) &&
+        !s_now_playing && s_last_stt_text[0] != '\0') {
+        char buf[144];
+        std::snprintf(buf, sizeof(buf), "Bạn: %s", s_last_stt_text);
+        set_visible(s_ctx_chip, true);
+        lv_obj_set_style_bg_color(s_ctx_chip, lv_color_hex(0x0F172A), 0);
+        lv_obj_set_style_border_color(s_ctx_chip, lv_color_hex(0x38BDF8), 0);
+        lv_obj_set_style_text_color(s_lbl_ctx, lv_color_hex(0xBAE6FD), 0);
+        lv_label_set_text(s_lbl_ctx, buf);
+        return;
+    }
+    if (s_xz_state == XiaozhiState::Idle && s_last_act_pending && s_last_act_code[0] != '\0') {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " Mã kích hoạt: %s • Chạm góc phải mở QR", s_last_act_code);
+        set_visible(s_ctx_chip, true);
+        lv_obj_set_style_bg_color(s_ctx_chip, lv_color_hex(0x451A03), 0);
+        lv_obj_set_style_border_color(s_ctx_chip, lv_color_hex(0xF59E0B), 0);
+        lv_obj_set_style_text_color(s_lbl_ctx, lv_color_hex(0xFEF3C7), 0);
+        lv_label_set_text(s_lbl_ctx, buf);
+        return;
+    }
+    set_visible(s_ctx_chip, false);
+}
+
+void update_action_dock(bool force) {
+    if (!s_dock || !s_btn_dock_left || !s_btn_dock_main || !s_btn_dock_right) return;
+    const bool show_dock = is_ai_active_state(s_xz_state);
+    set_visible(s_dock, show_dock);
+    if (!show_dock) {
+        s_dock_applied_state = XiaozhiState::Idle;
+        return;
+    }
+    if (!force && s_dock_applied_state == s_xz_state &&
+        s_dock_applied_np == s_now_playing &&
+        s_dock_applied_vad == s_live_vad_speech) {
+        return;
+    }
+    s_dock_applied_state = s_xz_state;
+    s_dock_applied_np = s_now_playing;
+    s_dock_applied_vad = s_live_vad_speech;
+
+    if (s_xz_state == XiaozhiState::Speaking) {
+        set_visible(s_btn_dock_left, true);
+        set_visible(s_btn_dock_main, true);
+        set_visible(s_btn_dock_right, true);
+        lv_obj_set_style_bg_color(s_btn_dock_left, lv_color_hex(0x334155), 0);
+        lv_label_set_text(s_lbl_dock_left, LV_SYMBOL_VOLUME_MID " -");
+        lv_obj_set_style_bg_color(s_btn_dock_main, lv_color_hex(s_now_playing ? 0x059669 : 0xDC2626), 0);
+        lv_label_set_text(s_lbl_dock_main, s_now_playing ? LV_SYMBOL_STOP " Dừng nhạc" : LV_SYMBOL_STOP " Ngắt lời");
+        lv_obj_set_style_bg_color(s_btn_dock_right, lv_color_hex(0x334155), 0);
+        lv_label_set_text(s_lbl_dock_right, LV_SYMBOL_VOLUME_MAX " +");
+    } else if (s_xz_state == XiaozhiState::Listening) {
+        set_visible(s_btn_dock_left, true);
+        set_visible(s_btn_dock_main, true);
+        set_visible(s_btn_dock_right, true);
+        lv_obj_set_style_bg_color(s_btn_dock_left, lv_color_hex(0x475569), 0);
+        lv_label_set_text(s_lbl_dock_left, LV_SYMBOL_CLOSE " Hủy");
+        lv_obj_set_style_bg_color(s_btn_dock_main, lv_color_hex(0x0284C7), 0);
+        lv_label_set_text(s_lbl_dock_main, LV_SYMBOL_OK " Gửi ngay");
+        lv_obj_set_style_bg_color(s_btn_dock_right, lv_color_hex(s_live_vad_speech ? 0x15803D : 0x1E293B), 0);
+        lv_label_set_text(s_lbl_dock_right, s_live_vad_speech ? "● Đang thu" : "○ Im lặng");
+    } else if (s_xz_state == XiaozhiState::Connecting) {
+        set_visible(s_btn_dock_left, true);
+        set_visible(s_btn_dock_main, true);
+        set_visible(s_btn_dock_right, false);
+        lv_obj_set_style_bg_color(s_btn_dock_left, lv_color_hex(0x475569), 0);
+        lv_label_set_text(s_lbl_dock_left, LV_SYMBOL_CLOSE " Hủy");
+        lv_obj_set_style_bg_color(s_btn_dock_main, lv_color_hex(0xB45309), 0);
+        lv_label_set_text(s_lbl_dock_main, LV_SYMBOL_REFRESH " Đang nối...");
+    } else if (s_xz_state == XiaozhiState::Thinking) {
+        set_visible(s_btn_dock_left, true);
+        set_visible(s_btn_dock_main, false);
+        set_visible(s_btn_dock_right, false);
+        lv_obj_set_style_bg_color(s_btn_dock_left, lv_color_hex(0x475569), 0);
+        lv_label_set_text(s_lbl_dock_left, LV_SYMBOL_CLOSE " Hủy");
+    } else if (s_xz_state == XiaozhiState::FollowUp) {
+        set_visible(s_btn_dock_left, true);
+        set_visible(s_btn_dock_main, true);
+        set_visible(s_btn_dock_right, false);
+        lv_obj_set_style_bg_color(s_btn_dock_left, lv_color_hex(0x475569), 0);
+        lv_label_set_text(s_lbl_dock_left, LV_SYMBOL_CLOSE " Xong");
+        lv_obj_set_style_bg_color(s_btn_dock_main, lv_color_hex(0x0284C7), 0);
+        lv_label_set_text(s_lbl_dock_main, LV_SYMBOL_AUDIO " Nói tiếp");
+    } else if (s_xz_state == XiaozhiState::Error) {
+        set_visible(s_btn_dock_left, true);
+        set_visible(s_btn_dock_main, true);
+        set_visible(s_btn_dock_right, false);
+        lv_obj_set_style_bg_color(s_btn_dock_left, lv_color_hex(0x334155), 0);
+        lv_label_set_text(s_lbl_dock_left, "QR");
+        lv_obj_set_style_bg_color(s_btn_dock_main, lv_color_hex(0xD97706), 0);
+        lv_label_set_text(s_lbl_dock_main, LV_SYMBOL_REFRESH " Thử lại");
+    }
+}
+
 void sync_chrome_visibility() {
     set_visible(s_lbl_clock, s_cfg.show_top_bar);
     set_visible(s_lbl_badge, s_cfg.show_top_bar);
 
     const bool wx3d = is_wxrdie_style(s_cfg.style) && s_3d.ready;
-    const bool speaking = (s_xz_state == XiaozhiState::Speaking);
+    const bool ai_active = is_ai_active_state(s_xz_state);
     const int64_t idle_ms = (s_xz_state == XiaozhiState::Idle && s_idle_since_ms > 0)
                                 ? (now_ms() - s_idle_since_ms)
                                 : 0;
@@ -381,13 +567,57 @@ void sync_chrome_visibility() {
                           !s_last_act_pending && !s_has_custom_sub && (idle_ms > 15000LL);
 
     const bool show_sub = s_cfg.show_subtitle && !zen_hide;
-    set_visible(s_sub_pill, wx3d && show_sub);
+    const bool expanded = ai_active || s_now_playing;
+    set_visible(s_sub_pill, show_sub && (wx3d || expanded));
     set_visible(s_lbl_sub, show_sub);
-    set_visible(s_btn_abort, speaking);
-    set_visible(s_lbl_hint, s_cfg.show_subtitle && !speaking && (!wx3d || idle_ms < 10000LL));
-    if (s_lbl_sub) {
-        lv_obj_align(s_lbl_sub, LV_ALIGN_BOTTOM_MID, 0, wx3d ? -25 : -56);
+    set_visible(s_lbl_hint, s_cfg.show_subtitle && !ai_active && (!wx3d || idle_ms < 10000LL));
+
+    if (s_sub_pill && s_lbl_sub) {
+        if (expanded) {
+            if (!s_sub_card_expanded) {
+                s_sub_card_expanded = true;
+                lv_obj_set_size(s_sub_pill, 444, 56);
+                lv_obj_set_style_radius(s_sub_pill, 16, 0);
+                lv_obj_align(s_sub_pill, LV_ALIGN_TOP_MID, 0, 366);
+                lv_obj_set_size(s_lbl_sub, 420, 44);
+                lv_label_set_long_mode(s_lbl_sub, LV_LABEL_LONG_DOT);
+                lv_obj_align(s_lbl_sub, LV_ALIGN_TOP_MID, 0, 372);
+            }
+            uint32_t border_hex = s_now_playing ? 0x10B981U
+                                                : (s_xz_state == XiaozhiState::Error
+                                                       ? 0xEF4444U
+                                                       : (s_xz_state == XiaozhiState::Listening
+                                                              ? s_cfg.listen_color
+                                                              : (s_xz_state == XiaozhiState::Thinking
+                                                                     ? s_cfg.think_color
+                                                                     : (s_xz_state == XiaozhiState::FollowUp
+                                                                            ? 0x38BDF8U
+                                                                            : 0x94A3B8U))));
+            if (border_hex != s_sub_pill_border_hex) {
+                s_sub_pill_border_hex = border_hex;
+                lv_obj_set_style_border_color(s_sub_pill, lv_color_hex(border_hex), 0);
+                lv_obj_set_style_border_opa(s_sub_pill, LV_OPA_70, 0);
+            }
+            lv_obj_set_style_text_color(s_lbl_sub, lv_color_hex(s_now_playing ? 0x6EE7B7U : 0xF8FAFCU), 0);
+        } else {
+            if (s_sub_card_expanded) {
+                s_sub_card_expanded = false;
+                lv_obj_set_size(s_sub_pill, 428, 38);
+                lv_obj_set_style_radius(s_sub_pill, 19, 0);
+                lv_obj_align(s_sub_pill, LV_ALIGN_BOTTOM_MID, 0, -18);
+                lv_obj_set_size(s_lbl_sub, 404, 24);
+                lv_label_set_long_mode(s_lbl_sub, LV_LABEL_LONG_SCROLL_CIRCULAR);
+                s_sub_pill_border_hex = 0xFFFFFFFFU;
+                lv_obj_set_style_border_color(s_sub_pill, lv_color_hex(0xFFF5EC), 0);
+                lv_obj_set_style_border_opa(s_sub_pill, LV_OPA_30, 0);
+                apply_chrome_contrast(s_cfg.bg_color);
+            }
+            lv_obj_align(s_lbl_sub, LV_ALIGN_BOTTOM_MID, 0, wx3d ? -25 : -56);
+        }
     }
+
+    update_state_pill();
+    update_action_dock(false);
 }
 
 bool detect_now_playing_text(const char* subtitle, char* out_title, size_t out_len) {
@@ -628,11 +858,41 @@ void on_badge_tap(lv_event_t* e) {
     ui_lcd_trigger_context_qr();
 }
 
-void on_abort_tap(lv_event_t* e) {
+void on_dock_left_tap(lv_event_t* e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     lv_event_stop_bubbling(e);
     ui_lcd_note_user_touch();
-    xiaozhi_toggle_chat();
+    if (s_xz_state == XiaozhiState::Speaking) {
+        s_cached_vol_pct = (s_cached_vol_pct >= 15) ? static_cast<uint8_t>(s_cached_vol_pct - 10) : 5;
+        board_audio_set_volume(s_cached_vol_pct);
+        ui_lcd_request_save_volume(s_cached_vol_pct);
+    } else if (s_xz_state == XiaozhiState::Error) {
+        ui_lcd_trigger_context_qr();
+    } else {
+        xiaozhi_cancel_turn();
+    }
+}
+
+void on_dock_main_tap(lv_event_t* e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    lv_event_stop_bubbling(e);
+    ui_lcd_note_user_touch();
+    if (s_xz_state == XiaozhiState::Error) {
+        xiaozhi_trigger_reconnect();
+    } else if (s_xz_state != XiaozhiState::Connecting) {
+        xiaozhi_toggle_chat();
+    }
+}
+
+void on_dock_right_tap(lv_event_t* e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    lv_event_stop_bubbling(e);
+    ui_lcd_note_user_touch();
+    if (s_xz_state == XiaozhiState::Speaking) {
+        s_cached_vol_pct = (s_cached_vol_pct <= 90) ? static_cast<uint8_t>(s_cached_vol_pct + 10) : 100;
+        board_audio_set_volume(s_cached_vol_pct);
+        ui_lcd_request_save_volume(s_cached_vol_pct);
+    }
 }
 
 uint32_t dim_hex_for_night(uint32_t hex) {
@@ -648,7 +908,8 @@ uint32_t pick_eye_color(XiaozhiState st, XiaozhiEmotion emo) {
     if (emo == XiaozhiEmotion::Angry) return kEmotionRed;
     if (emo == XiaozhiEmotion::Sad || emo == XiaozhiEmotion::Sleepy) return kEmotionPurple;
     if (emo == XiaozhiEmotion::Surprised) return kEmotionAmber;
-    if (st == XiaozhiState::Listening) return s_cfg.listen_color;
+    if (st == XiaozhiState::Connecting) return kEmotionAmber;
+    if (st == XiaozhiState::Listening || st == XiaozhiState::FollowUp) return s_cfg.listen_color;
     if (st == XiaozhiState::Thinking) return s_cfg.think_color;
     if (st == XiaozhiState::Speaking) return s_cfg.speak_color;
     if (st == XiaozhiState::Error) return kEmotionRed;
@@ -1768,8 +2029,18 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
     }
     s_prev_xz_state = s_xz_state;
 
-    // 3. Audio amplitude reactivity during Speaking (quantized for eyes to avoid per-frame full redraw)
-    uint8_t amp = (s_xz_state == XiaozhiState::Speaking) ? board_audio_get_playback_level() : 0;
+    // 3. Live Mic VU/VAD & Smooth TTS Speaking Amplitude
+    AmbientAudioSnapshot live_mic{};
+    ambient_audio_get_snapshot(&live_mic);
+    const float raw_mic = static_cast<float>(live_mic.rms_norm);
+    s_live_mic_level = lerpf(s_live_mic_level, raw_mic, (raw_mic > s_live_mic_level) ? 0.55f : 0.22f);
+    s_live_vad_speech = live_mic.vad_speech;
+
+    const float raw_spk = (s_xz_state == XiaozhiState::Speaking)
+                              ? static_cast<float>(board_audio_get_playback_level())
+                              : 0.0f;
+    s_smooth_speak_amp = lerpf(s_smooth_speak_amp, raw_spk, (raw_spk > s_smooth_speak_amp) ? 0.55f : 0.24f);
+    uint8_t amp = static_cast<uint8_t>(std::clamp(static_cast<int>(s_smooth_speak_amp + 0.5f), 0, 100));
     int eye_amp = (static_cast<int>(amp) / 25) * 25;
     int amp_boost = (eye_amp * 16) / 100;
 
@@ -1797,9 +2068,13 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         h_r = h_l;
     }
 
-    if (s_xz_state == XiaozhiState::Listening) {
-        w_l = w_r = std::min(182, base_w + 10);
-        h_l = h_r = std::min(200, base_h + 12);
+    if (s_xz_state == XiaozhiState::Listening || s_xz_state == XiaozhiState::Connecting) {
+        int mic_boost = (static_cast<int>(s_live_mic_level) / 25) * 3;
+        w_l = w_r = std::min(182, base_w + 10 + mic_boost);
+        h_l = h_r = std::min(200, base_h + 12 + mic_boost);
+    } else if (s_xz_state == XiaozhiState::FollowUp) {
+        w_l = w_r = std::min(182, base_w + 6);
+        h_l = h_r = std::min(200, base_h + 6);
     } else if (s_xz_state == XiaozhiState::Speaking) {
         h_l = h_r = std::clamp(base_h - 6 + amp_boost, 60, 202);
         bot_lid_l = bot_lid_r = (h_l * 18) / 100 + (eye_amp / 6);
@@ -2034,19 +2309,25 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
 
     layout_wxrdie_mouth(wxrdie, s_xz_state, s_emotion, amp, gx);
 
-    if (s_cfg.show_voice_fx && s_xz_state == XiaozhiState::Listening) {
-        int span_w = wxrdie3 ? 444 : ((right_cx - left_cx) + base_w + 64);
-        int hw = std::clamp(span_w, 260, 456);
-        int hh = std::clamp(base_h + 68, 150, 256);
+    if (s_cfg.show_voice_fx &&
+        (s_xz_state == XiaozhiState::Listening || s_xz_state == XiaozhiState::Connecting)) {
+        const int mic_pulse = (static_cast<int>(s_live_mic_level) / 10) * 2;
+        int span_w = (wxrdie3 ? 436 : ((right_cx - left_cx) + base_w + 56)) + mic_pulse;
+        int hw = std::clamp(span_w, 260, 464);
+        int hh = std::clamp(base_h + 60 + mic_pulse, 150, 264);
+        uint32_t h_col = (s_xz_state == XiaozhiState::Connecting)
+                             ? kEmotionAmber
+                             : (s_live_vad_speech ? 0x22C55EU : s_cfg.listen_color);
+        lv_opa_t h_opa = s_live_vad_speech ? LV_OPA_COVER : LV_OPA_60;
         set_visible(s_halo, true);
         set_geom(s_halo, s_halo_g, 240 - hw / 2, eye_cy - hh / 2, hw, hh);
-        if (s_halo_color != s_cfg.listen_color) {
-            lv_obj_set_style_border_color(s_halo, lv_color_hex(s_cfg.listen_color), 0);
-            s_halo_color = s_cfg.listen_color;
+        if (s_halo_color != h_col) {
+            lv_obj_set_style_border_color(s_halo, lv_color_hex(h_col), 0);
+            s_halo_color = h_col;
         }
-        if (s_halo_opa != LV_OPA_70) {
-            lv_obj_set_style_border_opa(s_halo, LV_OPA_70, 0);
-            s_halo_opa = LV_OPA_70;
+        if (s_halo_opa != h_opa) {
+            lv_obj_set_style_border_opa(s_halo, h_opa, 0);
+            s_halo_opa = h_opa;
         }
     } else {
         set_visible(s_halo, false);
@@ -2056,6 +2337,7 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
     const bool show_eq = !wxrdie && s_cfg.show_voice_fx &&
                          (s_xz_state == XiaozhiState::Speaking ||
                           s_xz_state == XiaozhiState::Listening ||
+                          s_xz_state == XiaozhiState::Connecting ||
                           s_xz_state == XiaozhiState::Thinking);
     if (show_eq) {
         static constexpr float kSpeakPhase[kEqBarCount] = {0.0f, 0.9f, 1.8f, 2.7f, 3.6f};
@@ -2074,10 +2356,14 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
                 float scaled = (static_cast<float>(amp) * kSpeakWeight[i] * wave) / 100.0f;
                 bh = std::clamp(6 + static_cast<int>(scaled * 26.0f), 6, 32);
                 col = s_now_playing ? 0x34D399U : eye_hex;
-            } else if (s_xz_state == XiaozhiState::Listening) {
-                float s = 0.5f + 0.5f * std::sinf(t_f * 0.34f + static_cast<float>(i) * 0.85f);
-                bh = std::clamp(8 + static_cast<int>(s * 18.0f), 8, 26);
-                col = s_cfg.listen_color;
+            } else if (s_xz_state == XiaozhiState::Listening || s_xz_state == XiaozhiState::Connecting) {
+                // Live Mic VU reactivity blended with subtle organic wave
+                float wave = 0.70f + 0.30f * std::sinf(t_f * 0.45f + static_cast<float>(i) * 1.1f);
+                float mic_drive = std::max(12.0f, s_live_mic_level) * kSpeakWeight[i] * wave / 100.0f;
+                bh = std::clamp(6 + static_cast<int>(mic_drive * 28.0f), 6, 32);
+                col = (s_xz_state == XiaozhiState::Connecting)
+                          ? kEmotionAmber
+                          : (s_live_vad_speech ? 0x22C55EU : s_cfg.listen_color);
             } else {
                 // Thinking: 3-bar chase
                 int dist = (i - chase_idx + kEqBarCount) % kEqBarCount;
@@ -2113,6 +2399,45 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
         }
     }
 
+    // Bottom thin progress bar: PTT hold ramp OR FollowUp countdown OR live Mic VU during Listening
+    if (s_prog_bg && s_prog_fill) {
+        bool show_prog = false;
+        int fill_w = 0;
+        uint32_t prog_col = 0x38BDF8;
+        if (s_touch_down && !s_ptt_started && !s_touch_moved && !s_touch_swiped) {
+            int64_t held = t_ms - s_press_ms;
+            if (held >= 60) {
+                show_prog = true;
+                fill_w = std::clamp(static_cast<int>((held * 444LL) / kPttHoldMs), 16, 444);
+                prog_col = 0xF59E0B;
+            }
+        } else if (s_xz_state == XiaozhiState::FollowUp) {
+            uint32_t tot = 0;
+            uint32_t rem = xiaozhi_get_followup_remaining_ms(&tot);
+            if (tot > 0 && rem > 0) {
+                show_prog = true;
+                fill_w = std::clamp(static_cast<int>((static_cast<uint64_t>(rem) * 444ULL) / tot), 4, 444);
+                prog_col = 0x38BDF8;
+            }
+        } else if (s_xz_state == XiaozhiState::Listening || s_xz_state == XiaozhiState::Connecting) {
+            show_prog = true;
+            int vu_w = std::clamp(static_cast<int>(s_live_mic_level * 4.44f), 20, 444);
+            fill_w = (vu_w / 8) * 8;
+            prog_col = (s_xz_state == XiaozhiState::Connecting)
+                           ? 0xF59E0B
+                           : (s_live_vad_speech ? 0x22C55E : s_cfg.listen_color);
+        }
+        set_visible(s_prog_bg, show_prog);
+        set_visible(s_prog_fill, show_prog);
+        if (show_prog) {
+            set_geom(s_prog_fill, s_prog_fill_g, 0, 0, fill_w, 4);
+            if (s_prog_fill_col != prog_col) {
+                lv_obj_set_style_bg_color(s_prog_fill, lv_color_hex(prog_col), 0);
+                s_prog_fill_col = prog_col;
+            }
+        }
+    }
+
     // Ambient 3px Edge Frame
     bool show_edge = false;
     uint32_t edge_col = 0x38BDF8;
@@ -2121,6 +2446,7 @@ void anim_tick_cb(lv_timer_t* /*t*/) {
                                 &show_edge, &edge_col, &edge_opa);
     s_edge.apply(show_edge, edge_col, edge_opa);
 
+    update_context_chip(t_ms);
     update_contextual_hint(t_ms);
     sync_chrome_visibility();
 }
@@ -2452,12 +2778,66 @@ lv_obj_t* screen_eyes_create(void) {
     lv_obj_add_flag(s_lbl_badge, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_lbl_badge, on_badge_tap, LV_EVENT_CLICKED, nullptr);
 
-    // Translucent dark speech bubble pill for Wxrdie 3D mode
+    // Top Status Pill (centered between clock & badge during active AI turns)
+    s_state_pill = lv_obj_create(s_root);
+    lv_obj_set_size(s_state_pill, 152, 24);
+    lv_obj_set_style_radius(s_state_pill, 12, 0);
+    lv_obj_set_style_bg_color(s_state_pill, lv_color_hex(0x0F172A), 0);
+    lv_obj_set_style_bg_opa(s_state_pill, LV_OPA_90, 0);
+    lv_obj_set_style_border_width(s_state_pill, 1, 0);
+    lv_obj_set_style_border_color(s_state_pill, lv_color_hex(0x475569), 0);
+    lv_obj_set_style_pad_all(s_state_pill, 0, 0);
+    lv_obj_set_style_shadow_width(s_state_pill, 0, 0);
+    lv_obj_clear_flag(s_state_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(s_state_pill, LV_ALIGN_TOP_MID, 0, 6);
+    lv_obj_add_flag(s_state_pill, LV_OBJ_FLAG_HIDDEN);
+
+    s_state_dot = lv_obj_create(s_state_pill);
+    lv_obj_set_size(s_state_dot, 8, 8);
+    lv_obj_set_style_radius(s_state_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_state_dot, lv_color_hex(0x38BDF8), 0);
+    lv_obj_set_style_bg_opa(s_state_dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_state_dot, 0, 0);
+    lv_obj_clear_flag(s_state_dot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(s_state_dot, LV_ALIGN_LEFT_MID, 10, 0);
+
+    s_lbl_state = lv_label_create(s_state_pill);
+    lv_label_set_text(s_lbl_state, "Đang nghe");
+    lv_obj_set_size(s_lbl_state, 124, 20);
+    lv_label_set_long_mode(s_lbl_state, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_color(s_lbl_state, lv_color_hex(0xF8FAFC), 0);
+    lv_obj_set_style_text_align(s_lbl_state, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_lbl_state, LV_ALIGN_LEFT_MID, 20, 1);
+
+    // Tier 1: Context / STT / MCP Tool Chip (y=336..362)
+    s_ctx_chip = lv_obj_create(s_root);
+    lv_obj_set_size(s_ctx_chip, 420, 26);
+    lv_obj_set_style_radius(s_ctx_chip, 13, 0);
+    lv_obj_set_style_bg_color(s_ctx_chip, lv_color_hex(0x0F172A), 0);
+    lv_obj_set_style_bg_opa(s_ctx_chip, LV_OPA_80, 0);
+    lv_obj_set_style_border_width(s_ctx_chip, 1, 0);
+    lv_obj_set_style_border_color(s_ctx_chip, lv_color_hex(0x38BDF8), 0);
+    lv_obj_set_style_border_opa(s_ctx_chip, LV_OPA_60, 0);
+    lv_obj_set_style_pad_all(s_ctx_chip, 0, 0);
+    lv_obj_set_style_shadow_width(s_ctx_chip, 0, 0);
+    lv_obj_clear_flag(s_ctx_chip, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(s_ctx_chip, LV_ALIGN_TOP_MID, 0, 336);
+    lv_obj_add_flag(s_ctx_chip, LV_OBJ_FLAG_HIDDEN);
+
+    s_lbl_ctx = lv_label_create(s_ctx_chip);
+    lv_label_set_text(s_lbl_ctx, "");
+    lv_obj_set_size(s_lbl_ctx, 396, 20);
+    lv_label_set_long_mode(s_lbl_ctx, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(s_lbl_ctx, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(s_lbl_ctx, lv_color_hex(0xBAE6FD), 0);
+    lv_obj_center(s_lbl_ctx);
+
+    // Tier 2: Translucent dark speech bubble pill / 2-line Conversation Card
     s_sub_pill = lv_obj_create(s_root);
     lv_obj_set_size(s_sub_pill, 428, 38);
     lv_obj_set_style_radius(s_sub_pill, 19, 0);
-    lv_obj_set_style_bg_color(s_sub_pill, lv_color_hex(0x231511), 0);
-    lv_obj_set_style_bg_opa(s_sub_pill, LV_OPA_80, 0);
+    lv_obj_set_style_bg_color(s_sub_pill, lv_color_hex(0x131722), 0);
+    lv_obj_set_style_bg_opa(s_sub_pill, LV_OPA_90, 0);
     lv_obj_set_style_border_width(s_sub_pill, 1, 0);
     lv_obj_set_style_border_color(s_sub_pill, lv_color_hex(0xFFF5EC), 0);
     lv_obj_set_style_border_opa(s_sub_pill, LV_OPA_30, 0);
@@ -2509,19 +2889,66 @@ lv_obj_t* screen_eyes_create(void) {
 
     apply_chrome_contrast(s_cfg.bg_color);
 
-    // Floating barge-in / Stop Music button while AI is speaking
-    s_btn_abort = lv_btn_create(s_root);
-    lv_obj_set_size(s_btn_abort, 160, 38);
-    lv_obj_set_style_radius(s_btn_abort, 19, 0);
-    lv_obj_set_style_pad_all(s_btn_abort, 0, 0);
-    lv_obj_set_style_shadow_width(s_btn_abort, 0, 0);
-    lv_obj_set_style_bg_color(s_btn_abort, lv_color_hex(0xDC2626), 0);
-    lv_obj_align(s_btn_abort, LV_ALIGN_BOTTOM_MID, 0, -10);
-    lv_obj_add_event_cb(s_btn_abort, on_abort_tap, LV_EVENT_CLICKED, nullptr);
-    s_lbl_abort = lv_label_create(s_btn_abort);
-    lv_label_set_text(s_lbl_abort, "Ngắt lời AI");
-    lv_obj_center(s_lbl_abort);
-    lv_obj_add_flag(s_btn_abort, LV_OBJ_FLAG_HIDDEN);
+    // Tier 3: Non-overlapping Action Dock (y=428..466)
+    XiaozhiConfig xz_vol_cfg = {};
+    if (door_get_xiaozhi_config(&xz_vol_cfg) == ESP_OK) {
+        s_cached_vol_pct = std::clamp<uint8_t>(xz_vol_cfg.volume, 5, 100);
+    }
+    s_dock = lv_obj_create(s_root);
+    lv_obj_set_size(s_dock, 444, 38);
+    lv_obj_set_style_bg_opa(s_dock, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_dock, 0, 0);
+    lv_obj_set_style_pad_all(s_dock, 0, 0);
+    lv_obj_set_style_shadow_width(s_dock, 0, 0);
+    lv_obj_clear_flag(s_dock, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(s_dock, LV_ALIGN_TOP_MID, 0, 428);
+    lv_obj_add_flag(s_dock, LV_OBJ_FLAG_HIDDEN);
+
+    auto make_dock_btn = [&](lv_coord_t x, lv_coord_t w, uint32_t bg_hex, lv_event_cb_t cb, lv_obj_t** out_lbl) {
+        lv_obj_t* b = lv_btn_create(s_dock);
+        lv_obj_set_pos(b, x, 1);
+        lv_obj_set_size(b, w, 36);
+        lv_obj_set_style_radius(b, 18, 0);
+        lv_obj_set_style_pad_all(b, 0, 0);
+        lv_obj_set_style_shadow_width(b, 0, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(bg_hex), 0);
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+        lv_obj_t* l = lv_label_create(b);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xF8FAFC), 0);
+        lv_obj_center(l);
+        if (out_lbl) *out_lbl = l;
+        return b;
+    };
+    s_btn_dock_left = make_dock_btn(0, 108, 0x334155, on_dock_left_tap, &s_lbl_dock_left);
+    s_btn_dock_main = make_dock_btn(122, 200, 0xDC2626, on_dock_main_tap, &s_lbl_dock_main);
+    s_btn_dock_right = make_dock_btn(336, 108, 0x334155, on_dock_right_tap, &s_lbl_dock_right);
+    lv_label_set_text(s_lbl_dock_left, LV_SYMBOL_CLOSE " Hủy");
+    lv_label_set_text(s_lbl_dock_main, LV_SYMBOL_STOP " Ngắt lời");
+    lv_label_set_text(s_lbl_dock_right, LV_SYMBOL_VOLUME_MAX " +");
+
+    // Thin bottom progress / Live Mic VU / Follow-up countdown bar (y=471)
+    s_prog_bg = lv_obj_create(s_root);
+    lv_obj_set_size(s_prog_bg, 444, 4);
+    lv_obj_set_style_radius(s_prog_bg, 2, 0);
+    lv_obj_set_style_bg_color(s_prog_bg, lv_color_hex(0x334155), 0);
+    lv_obj_set_style_bg_opa(s_prog_bg, LV_OPA_70, 0);
+    lv_obj_set_style_border_width(s_prog_bg, 0, 0);
+    lv_obj_set_style_pad_all(s_prog_bg, 0, 0);
+    lv_obj_clear_flag(s_prog_bg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(s_prog_bg, LV_ALIGN_TOP_MID, 0, 471);
+    lv_obj_add_flag(s_prog_bg, LV_OBJ_FLAG_HIDDEN);
+
+    s_prog_fill_g = {};
+    s_prog_fill = lv_obj_create(s_prog_bg);
+    lv_obj_set_pos(s_prog_fill, 0, 0);
+    lv_obj_set_size(s_prog_fill, 40, 4);
+    lv_obj_set_style_radius(s_prog_fill, 2, 0);
+    lv_obj_set_style_bg_color(s_prog_fill, lv_color_hex(0x38BDF8), 0);
+    lv_obj_set_style_bg_opa(s_prog_fill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_prog_fill, 0, 0);
+    lv_obj_set_style_pad_all(s_prog_fill, 0, 0);
+    lv_obj_clear_flag(s_prog_fill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_prog_fill, LV_OBJ_FLAG_HIDDEN);
 
     sync_chrome_visibility();
 
@@ -2626,6 +3053,11 @@ void screen_eyes_set_state(XiaozhiState state, const char* subtitle) {
     if (state == XiaozhiState::Idle && prev != XiaozhiState::Idle) {
         s_idle_since_ms = now_ms();
         s_last_hint_idx = 0xFFU;
+        s_last_stt_text[0] = '\0';
+    } else if (state == XiaozhiState::Listening || state == XiaozhiState::Connecting) {
+        s_last_stt_text[0] = '\0';
+    } else if (state == XiaozhiState::Thinking && subtitle && subtitle[0] != '\0') {
+        std::snprintf(s_last_stt_text, sizeof(s_last_stt_text), "%s", subtitle);
     }
     if (!s_lbl_sub) return;
 
@@ -2634,7 +3066,6 @@ void screen_eyes_set_state(XiaozhiState state, const char* subtitle) {
             s_now_playing = false;
             s_now_playing_title[0] = '\0';
             apply_chrome_contrast(s_cfg.bg_color);
-            if (s_lbl_abort) lv_label_set_text(s_lbl_abort, "Ngắt lời AI");
         }
     } else if (subtitle && subtitle[0] != '\0') {
         char np_buf[160] = {};
@@ -2642,15 +3073,17 @@ void screen_eyes_set_state(XiaozhiState state, const char* subtitle) {
             s_now_playing = true;
             std::snprintf(s_now_playing_title, sizeof(s_now_playing_title), "%s", np_buf);
             apply_chrome_contrast(s_cfg.bg_color);
-            if (s_lbl_abort) lv_label_set_text(s_lbl_abort, "Dừng nhạc");
             s_has_custom_sub = true;
             lv_label_set_text(s_lbl_sub, s_now_playing_title);
             sync_chrome_visibility();
+            update_action_dock(true);
             return;
         }
     }
 
     sync_chrome_visibility();
+    update_action_dock(true);
+    update_context_chip(now_ms());
 
     if (state == XiaozhiState::Speaking && s_now_playing && s_now_playing_title[0] != '\0') {
         // Preserve Now Playing bar while music keeps streaming
@@ -2660,18 +3093,28 @@ void screen_eyes_set_state(XiaozhiState state, const char* subtitle) {
 
     if (subtitle && subtitle[0] != '\0') {
         s_has_custom_sub = true;
-        lv_label_set_text(s_lbl_sub, subtitle);
+        if (state == XiaozhiState::Thinking) {
+            lv_label_set_text(s_lbl_sub, "Đang suy nghĩ câu trả lời...");
+        } else {
+            lv_label_set_text(s_lbl_sub, subtitle);
+        }
     } else {
         s_has_custom_sub = false;
         switch (state) {
+            case XiaozhiState::Connecting:
+                lv_label_set_text(s_lbl_sub, "Đang kết nối Xiaozhi AI...");
+                break;
             case XiaozhiState::Listening:
                 lv_label_set_text(s_lbl_sub, "Đang nghe bạn nói...");
                 break;
             case XiaozhiState::Thinking:
-                lv_label_set_text(s_lbl_sub, "Đang suy nghĩ...");
+                lv_label_set_text(s_lbl_sub, "Đang suy nghĩ câu trả lời...");
                 break;
             case XiaozhiState::Speaking:
                 lv_label_set_text(s_lbl_sub, "Đang trả lời...");
+                break;
+            case XiaozhiState::FollowUp:
+                lv_label_set_text(s_lbl_sub, "Bạn có thể nói tiếp ngay bây giờ...");
                 break;
             case XiaozhiState::Error:
                 lv_label_set_text(s_lbl_sub, "Mất kết nối Xiaozhi AI");
@@ -2682,6 +3125,19 @@ void screen_eyes_set_state(XiaozhiState state, const char* subtitle) {
                 break;
         }
     }
+}
+
+void screen_eyes_set_tool_activity(const char* tool_name, bool active) {
+    s_tool_active = active;
+    if (active) {
+        std::snprintf(s_tool_label, sizeof(s_tool_label), "%s", format_mcp_tool_label(tool_name));
+        s_tool_hold_until_ms = now_ms() + 2400;
+    } else if (s_tool_label[0] != '\0') {
+        // Keep visible briefly (~1.8s) so user can actually read which Lab tool ran
+        s_tool_hold_until_ms = now_ms() + 1800;
+    }
+    update_state_pill();
+    update_context_chip(now_ms());
 }
 
 void screen_eyes_set_emotion(XiaozhiEmotion emotion) {

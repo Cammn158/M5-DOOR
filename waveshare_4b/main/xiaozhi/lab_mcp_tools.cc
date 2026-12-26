@@ -128,6 +128,16 @@ cJSON* handle_tool_call(const cJSON* id_item, const cJSON* params) {
     const char* name = name_item->valuestring;
     const cJSON* args = cJSON_GetObjectItemCaseSensitive(params, "arguments");
 
+    struct ToolActivityGuard {
+        const char* tool;
+        explicit ToolActivityGuard(const char* t) : tool(t) {
+            if (g_cbs.on_tool_activity && tool) g_cbs.on_tool_activity(tool, true);
+        }
+        ~ToolActivityGuard() {
+            if (g_cbs.on_tool_activity && tool) g_cbs.on_tool_activity(tool, false);
+        }
+    } activity_guard(name);
+
     if (std::strcmp(name, "lab.get_door_schedule") == 0) {
         if (!g_cbs.get_week_schedule) return make_tool_text_result(id_item, "{\"error\":\"schedule unavailable\"}", true);
         DaySchedule days[7] = {};
