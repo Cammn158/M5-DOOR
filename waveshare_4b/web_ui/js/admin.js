@@ -78,23 +78,40 @@
   });
 
   // Tab 1: Wi-Fi
+  function syncStaOpenUi() {
+    const isOpen = $("w-sta-open").checked;
+    $("w-sta-pass").disabled = isOpen;
+    if (isOpen) $("w-sta-pass").value = "";
+    $("w-sta-pass").placeholder = isOpen ? "Mạng mở — không cần mật khẩu" : "";
+  }
+  $("w-sta-open").addEventListener("change", syncStaOpenUi);
+
   async function loadWifi(scan) {
     try {
       const d = await api("/api/admin/wifi?scan=" + (scan ? "1" : "0"));
       $("w-sta-en").checked = !!d.sta_enabled;
       $("w-sta-ssid").value = d.sta_ssid || "";
+      $("w-sta-open").checked = !!(d.sta_ssid && !d.sta_pass_set);
+      syncStaOpenUi();
       $("w-ap-ssid").value = d.ap_ssid || "";
       $("w-ap-mode").value = String(d.ap_mode ?? 0);
       $("wifi-info").textContent = "STA: " + (d.sta_connected ? d.sta_ip : "Chưa kết nối") + " | AP: " + (d.ap_ip || "Tắt");
 
       if (d.scan && d.scan.length) {
-        let html = "<table><tr><th>SSID</th><th>RSSI</th><th></th></tr>";
+        let html = "<table><tr><th>SSID</th><th>Bảo mật</th><th>RSSI</th><th></th></tr>";
         d.scan.forEach((ap) => {
-          html += `<tr><td>${esc(ap.ssid)}</td><td>${ap.rssi} dBm</td><td><button type="button" class="btn-sec btn-sm pick-ssid" data-s="${esc(ap.ssid)}">Chọn</button></td></tr>`;
+          const isOpen = (ap.authmode === 0);
+          html += `<tr><td>${esc(ap.ssid)}</td><td>${isOpen ? "Mở" : "WPA/WPA2"}</td><td>${ap.rssi} dBm</td><td><button type="button" class="btn-sec btn-sm pick-ssid" data-s="${esc(ap.ssid)}" data-open="${isOpen ? "1" : "0"}">Chọn</button></td></tr>`;
         });
         $("wifi-scan-list").innerHTML = html + "</table>";
         document.querySelectorAll(".pick-ssid").forEach((b) => {
-          b.onclick = () => { $("w-sta-ssid").value = b.dataset.s; $("w-sta-en").checked = true; };
+          b.onclick = () => {
+            $("w-sta-ssid").value = b.dataset.s;
+            $("w-sta-en").checked = true;
+            $("w-sta-open").checked = (b.dataset.open === "1");
+            $("w-sta-pass").value = "";
+            syncStaOpenUi();
+          };
         });
       }
     } catch (e) { msg("wifi-msg", false, e.message); }
@@ -104,13 +121,15 @@
   $("wifi-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
+      const isOpen = $("w-sta-open").checked;
       await api("/api/admin/wifi", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sta_enabled: $("w-sta-en").checked,
           sta_ssid: $("w-sta-ssid").value.trim(),
-          sta_pass: $("w-sta-pass").value,
+          sta_pass: isOpen ? "" : $("w-sta-pass").value,
+          sta_open: isOpen,
           ap_ssid: $("w-ap-ssid").value.trim(),
           ap_pass: $("w-ap-pass").value,
           ap_mode: parseInt($("w-ap-mode").value, 10)

@@ -467,6 +467,7 @@ esp_err_t handle_put_admin_wifi(httpd_req_t* req) {
 
     const cJSON* sta_ssid = cJSON_GetObjectItemCaseSensitive(body, "sta_ssid");
     const cJSON* sta_pass = cJSON_GetObjectItemCaseSensitive(body, "sta_pass");
+    const cJSON* sta_open = cJSON_GetObjectItemCaseSensitive(body, "sta_open");
     const cJSON* sta_en = cJSON_GetObjectItemCaseSensitive(body, "sta_enabled");
     const cJSON* ap_ssid = cJSON_GetObjectItemCaseSensitive(body, "ap_ssid");
     const cJSON* ap_pass = cJSON_GetObjectItemCaseSensitive(body, "ap_pass");
@@ -475,13 +476,15 @@ esp_err_t handle_put_admin_wifi(httpd_req_t* req) {
     if (cJSON_IsString(sta_ssid) && sta_ssid->valuestring) {
         copy_str(cfg.sta_ssid, sizeof(cfg.sta_ssid), sta_ssid->valuestring);
     }
-    if (cJSON_IsString(sta_pass) && sta_pass->valuestring &&
-        strcmp(sta_pass->valuestring, "***") != 0 && sta_pass->valuestring[0] != '\0') {
+    if (cJSON_IsBool(sta_open) && cJSON_IsTrue(sta_open)) {
+        copy_str(cfg.sta_pass, sizeof(cfg.sta_pass), WIFI_PASS_CLEAR_TOKEN);
+    } else if (cJSON_IsString(sta_pass) && sta_pass->valuestring &&
+               strcmp(sta_pass->valuestring, "***") != 0 && sta_pass->valuestring[0] != '\0') {
         copy_str(cfg.sta_pass, sizeof(cfg.sta_pass), sta_pass->valuestring);
     } else if (cJSON_IsString(sta_pass) && sta_pass->valuestring && strcmp(sta_pass->valuestring, "***") == 0) {
-        cfg.sta_pass[0] = '\0';  // Keep existing inside door_set_wifi_config
-    } else if (!cJSON_IsString(sta_pass) || sta_pass->valuestring[0] == '\0') {
-        cfg.sta_pass[0] = '\0';  // Empty keeps existing per contract
+        copy_str(cfg.sta_pass, sizeof(cfg.sta_pass), "***");  // Explicitly keep existing
+    } else {
+        cfg.sta_pass[0] = '\0';  // Keep if SSID unchanged; clear if SSID changed
     }
 
     if (cJSON_IsBool(sta_en)) {

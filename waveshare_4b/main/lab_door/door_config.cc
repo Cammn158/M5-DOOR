@@ -733,10 +733,16 @@ esp_err_t door_set_wifi_config(const WifiConfig* in) {
         return ESP_ERR_INVALID_STATE;
     }
     WifiConfig updated = s_cfg.wifi;
+    const bool ssid_changed = (std::strcmp(s_cfg.wifi.sta_ssid, in->sta_ssid) != 0);
     copy_trunc(updated.sta_ssid, sizeof(updated.sta_ssid), in->sta_ssid);
     updated.sta_enabled = in->sta_enabled;
-    if (!is_masked_or_empty(in->sta_pass)) {
+    if (std::strcmp(in->sta_pass, WIFI_PASS_CLEAR_TOKEN) == 0) {
+        updated.sta_pass[0] = '\0';
+    } else if (!is_masked_or_empty(in->sta_pass)) {
         copy_trunc(updated.sta_pass, sizeof(updated.sta_pass), in->sta_pass);
+    } else if (ssid_changed && in->sta_pass[0] == '\0') {
+        // Switching to a new SSID with empty password -> treat as Open Wi-Fi, never reuse old password
+        updated.sta_pass[0] = '\0';
     }
     if (in->ap_ssid[0] != '\0') {
         copy_trunc(updated.ap_ssid, sizeof(updated.ap_ssid), in->ap_ssid);

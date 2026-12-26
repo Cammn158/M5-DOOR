@@ -36,6 +36,8 @@ bool s_sta_connected = false;
 bool s_ap_active = false;
 bool s_sntp_started = false;
 int s_sta_retry_count = 0;
+int s_auth_threshold_fails = 0;
+bool s_open_fallback_active = false;
 
 char s_sta_ip[16] = "";
 char s_ap_ip[16] = "192.168.4.1";
@@ -215,9 +217,17 @@ esp_err_t apply_wifi_config_locked(const WifiConfig* cfg) {
         wifi_config_t sta_cfg = {};
         size_t sta_ssid_len = strnlen(s_cfg.sta_ssid, sizeof(sta_cfg.sta.ssid));
         memcpy(sta_cfg.sta.ssid, s_cfg.sta_ssid, sta_ssid_len);
-        size_t sta_pass_len = strnlen(s_cfg.sta_pass, sizeof(sta_cfg.sta.password));
-        memcpy(sta_cfg.sta.password, s_cfg.sta_pass, sta_pass_len);
-        sta_cfg.sta.threshold.authmode = (s_cfg.sta_pass[0] != '\0') ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+        const bool use_pass = (s_cfg.sta_pass[0] != '\0') && !s_open_fallback_active;
+        if (use_pass) {
+            size_t sta_pass_len = strnlen(s_cfg.sta_pass, sizeof(sta_cfg.sta.password));
+            memcpy(sta_cfg.sta.password, s_cfg.sta_pass, sta_pass_len);
+            // WIFI_AUTH_WPA_PSK accepts WPA, WPA2, WPA/WPA2, WPA2/WPA3, and WPA3 routers
+            sta_cfg.sta.threshold.authmode = WIFI_AUTH_WPA_PSK;
+        } else {
+            sta_cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
+        }
+        sta_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        sta_cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
         sta_cfg.sta.pmf_cfg.capable = true;
         sta_cfg.sta.pmf_cfg.required = false;
 
@@ -248,11 +258,29 @@ void wifi_event_handler(void* /*arg*/, esp_event_base_t event_base, int32_t even
 
             case WIFI_EVENT_STA_DISCONNECTED: {
                 auto* dis = static_cast<wifi_event_sta_disconnected_t*>(event_data);
+                const unsigned reason = dis ? static_cast<unsigned>(dis->reason) : 0u;
                 s_sta_connected = false;
                 s_sta_ip[0] = '\0';
                 s_sta_retry_count++;
-                ESP_LOGW(TAG, "STA disconnected (reason=%u, retry=%d)",
-                         dis ? (unsigned)dis->reason : 0u, s_sta_retry_count);
+                ESP_LOGW(TAG, "STA disconnected (reason=%u, retry=%d)", reason, s_sta_retry_count);
+
+                // Reason 210 (WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD):
+                // AP with matching SSID exists but is OPEN while a stale password was saved in NVS.
+                if (reason == 210u && s_cfg.sta_pass[0] != '\0' && !s_open_fallback_active) {
+                    s_auth_threshold_fails++;
+                    if (s_auth_threshold_fails >= 2) {
+                        ESP_LOGW(TAG,
+                                 "AP '%s' failed authmode threshold %d times (likely Open Wi-Fi with stale password) -> retrying as OPEN",
+                                 s_cfg.sta_ssid, s_auth_threshold_fails);
+                        if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
+                            s_open_fallback_active = true;
+                            apply_wifi_config_locked(nullptr);
+                            xSemaphoreGive(s_mutex);
+                        }
+                    }
+                } else if (reason != 210u) {
+                    s_auth_threshold_fails = 0;
+                }
 
                 if (s_cfg.ap_mode == 2 && !s_ap_active && s_sta_retry_count >= STA_FALLBACK_RETRIES) {
                     ESP_LOGW(TAG, "STA disconnected %d times -> enabling OfflineFallback AP", s_sta_retry_count);
@@ -303,6 +331,7 @@ void wifi_event_handler(void* /*arg*/, esp_event_base_t event_base, int32_t even
         snprintf(s_sta_ip, sizeof(s_sta_ip), IPSTR, IP2STR(&event->ip_info.ip));
         s_sta_connected = true;
         s_sta_retry_count = 0;
+        s_auth_threshold_fails = 0;
         ensure_sta_backup_dns();
         esp_netif_dns_info_t dns0 = {};
         esp_netif_dns_info_t dns1 = {};
@@ -404,7 +433,6 @@ esp_err_t wifi_dual_init(const WifiConfig* cfg) {
     if (err != ESP_OK) {
         return err;
     }
-    esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
     esp_wifi_set_max_tx_power(80);
 
     s_initialized = true;
@@ -421,12 +449,15 @@ esp_err_t wifi_dual_apply_config(const WifiConfig* cfg) {
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_sta_retry_count = 0;
+    s_auth_threshold_fails = 0;
+    s_open_fallback_active = false;
     if (s_reconnect_timer) {
         esp_timer_stop(s_reconnect_timer);
     }
+    // Disconnect BEFORE esp_wifi_set_config(STA) so ESP-IDF doesn't reject with ESP_ERR_WIFI_STATE ("sta is connecting")
+    esp_wifi_disconnect();
     esp_err_t err = apply_wifi_config_locked(cfg);
     if (err == ESP_OK && s_cfg.sta_enabled && s_cfg.sta_ssid[0] != '\0') {
-        esp_wifi_disconnect();
         esp_wifi_connect();
     }
     xSemaphoreGive(s_mutex);

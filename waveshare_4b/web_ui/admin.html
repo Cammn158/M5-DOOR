@@ -53,10 +53,13 @@
         <div id="wifi-info" class="muted" style="margin-bottom:8px"></div>
         <div id="wifi-scan-list" class="tbl-wrap" style="margin-bottom:10px"></div>
         <form id="wifi-form">
-          <label class="chk"><input id="w-sta-en" type="checkbox"> Bật kết nối Wi-Fi trạm (STA)</label>
+          <div class="row" style="gap:16px;margin-bottom:6px">
+            <label class="chk"><input id="w-sta-en" type="checkbox"> Bật kết nối Wi-Fi trạm (STA)</label>
+            <label class="chk"><input id="w-sta-open" type="checkbox"> Wi-Fi mở (không mật khẩu)</label>
+          </div>
           <div class="grid">
             <div><label>STA SSID</label><input id="w-sta-ssid" maxlength="32"></div>
-            <div><label>STA Mật khẩu (để trống = giữ nguyên)</label><input id="w-sta-pass" type="password" maxlength="64"></div>
+            <div><label>STA Mật khẩu (trống = giữ nguyên nếu cùng SSID)</label><input id="w-sta-pass" type="password" maxlength="64"></div>
             <div><label>AP SSID</label><input id="w-ap-ssid" maxlength="32"></div>
             <div><label>AP Mật khẩu (&gt;=8 ký tự, trống = giữ nguyên)</label><input id="w-ap-pass" type="password" maxlength="64"></div>
           </div>
