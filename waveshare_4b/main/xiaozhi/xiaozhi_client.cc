@@ -41,14 +41,18 @@ constexpr size_t TX_MAX_BACKLOG_FRAMES = 85;        // Keep up to 5.1s across Wi
 constexpr size_t PRE_ROLL_DRAIN_MAX_FRAMES = 65;
 constexpr uint32_t PRE_ROLL_DRAIN_PACE_MS = 22;
 constexpr size_t FOLLOW_UP_PREROLL_SAMPLES = 9600;  // 600ms rolling pre-roll during follow-up
-// Hands-free: a turn starts by itself after about 0.35 s of clear speech close to the panel.
+// Hands-free: a turn starts by itself after about 0.25 s of clear speech close to the panel, or less
+// when it is loud, so that short commands count too.
 constexpr size_t OPEN_MIC_PREROLL_SAMPLES = 19200;  // 1.2 s: what was said before the turn started
-constexpr uint8_t OPEN_MIC_SCORE_START = 20;        // +2 per loud speech frame (32 ms), -1 per other frame
+constexpr uint8_t OPEN_MIC_SCORE_START = 16;        // +2 per speech frame (32 ms), +4 if loud, -1 per other frame
 constexpr uint8_t OPEN_MIC_SCORE_MAX = 40;
 constexpr int16_t OPEN_MIC_MIN_PEAK = 900;          // speech from the far side of the room stays below
-constexpr int64_t OPEN_MIC_HANGOVER_MS = 750LL;     // natural pauses must not cut the sentence
+constexpr int64_t OPEN_MIC_HANGOVER_MS = 650LL;     // natural pauses must not cut the sentence
 constexpr int64_t OPEN_MIC_NO_TEXT_MS = 12000LL;    // the server understood nothing (it needs 4-5 s for the text): go back quietly
 constexpr int64_t OPEN_MIC_REST_MS[] = {2000, 6000, 15000, 30000};  // growing pause after empty turns
+// Speech from half a meter away peaks at only 1000-3000 of 32767. Level it before encoding.
+constexpr float MIC_TARGET_PEAK = 12000.0f;
+constexpr float MIC_MAX_GAIN = 6.0f;
 constexpr size_t OPUS_TX_PACKET_MAX = 512;
 constexpr size_t MAX_OPUS_DECODE_SAMPLES = 1920;
 constexpr size_t WS_TEXT_RX_MAX = 8192;
@@ -65,8 +69,8 @@ constexpr uint8_t RELINK_OFFLINE_FAILS = 3;            // shown as offline from 
 constexpr size_t RELINK_MIN_FREE_INT = 50000U;
 constexpr int64_t REPLY_SILENCE_TIMEOUT_MS = 45000LL;  // no data this long while speaking = dead session
 constexpr int64_t MIN_LISTEN_HOLD_MS = 650LL;
-constexpr int64_t HANGOVER_SHORT_MS = 250LL;
-constexpr int64_t HANGOVER_MED_MS = 450LL;
+constexpr int64_t HANGOVER_SHORT_MS = 500LL;
+constexpr int64_t HANGOVER_MED_MS = 600LL;
 constexpr int64_t HANGOVER_LONG_MS = 650LL;
 constexpr int64_t AUTO_TURN_MAX_MS = 22000LL;
 constexpr int64_t LOCAL_VAD_NO_SPEECH_TIMEOUT_MS = 5000LL;
@@ -192,6 +196,8 @@ struct ClientCtx {
     std::atomic<int64_t> guard_until_ms{0};
     int64_t thinking_since_ms = 0;
     uint32_t tx_frames_sent = 0;
+    uint32_t tx_encode_us = 0;  // this turn, to see where a slow uplink loses its time
+    uint32_t tx_send_us = 0;
     bool initialized = false;
 
     char* ws_rx_buf = nullptr;
@@ -584,6 +590,8 @@ void start_listening_turn(bool play_chime, bool from_wake_word = false, bool man
     g_ctx.tail_draining.store(false);
     g_ctx.opus_enc_reset_req.store(true);
     g_ctx.tx_frames_sent = 0;
+    g_ctx.tx_encode_us = 0;
+    g_ctx.tx_send_us = 0;
     g_ctx.follow_up_until_ms = 0;
     g_ctx.follow_up_until_atomic.store(0, std::memory_order_relaxed);
     g_ctx.follow_up_total_ms.store(0, std::memory_order_relaxed);
@@ -650,8 +658,10 @@ void stop_listening_turn(bool play_earcon = true) {
     if (play_earcon && !g_ctx.auto_turn.load()) {
         board_audio_play_tone(1100, 30);
     }
-    ESP_LOGI(TAG, "Listening stopped (tx_frames=%u, stop_sent=%d)",
-             static_cast<unsigned>(g_ctx.tx_frames_sent), sent);
+    const uint32_t sent_frames = std::max<uint32_t>(g_ctx.tx_frames_sent, 1);
+    ESP_LOGI(TAG, "Listening stopped (tx_frames=%u, stop_sent=%d, per 60ms frame: encode %.1fms, send %.1fms)",
+             static_cast<unsigned>(g_ctx.tx_frames_sent), sent,
+             g_ctx.tx_encode_us / 1000.0f / sent_frames, g_ctx.tx_send_us / 1000.0f / sent_frames);
     if (g_ctx.state.load() == XiaozhiState::Listening) {
         g_ctx.thinking_since_ms = now_ms();
         set_state_and_notify(XiaozhiState::Thinking, "Đang suy nghĩ...");
@@ -1054,7 +1064,8 @@ void on_afe_audio_pcm(const int16_t* pcm, size_t samples) {
             if (g_ctx.vad_speaking.load()) g_ctx.open_mic_peak = std::max(g_ctx.open_mic_peak, peak);
             g_ctx.open_mic_best = std::max(g_ctx.open_mic_best, s);
             const bool near_speech = g_ctx.vad_speaking.load() && peak >= g_ctx.open_mic_thr.load();
-            g_ctx.open_mic_score.store(near_speech ? std::min<uint8_t>(s + 2, OPEN_MIC_SCORE_MAX)
+            const bool loud = peak >= g_ctx.open_mic_thr.load() * 5 / 2;
+            g_ctx.open_mic_score.store(near_speech ? std::min<uint8_t>(s + (loud ? 4 : 2), OPEN_MIC_SCORE_MAX)
                                                    : static_cast<uint8_t>(s > 0 ? s - 1 : 0));
         }
         const int16_t thr = g_ctx.turn_speech_peak_thr.load();
@@ -1086,8 +1097,24 @@ void on_afe_audio_pcm(const int16_t* pcm, size_t samples) {
 }
 
 // Dedicated 32KB-stack PSRAM task for Opus encoding + WS binary TX (keeps AFE task lightweight)
+// Slow automatic gain: follows the loudest speech, never clips, and does not pump up the pauses.
+void level_mic_frame(int16_t* pcm, size_t n, float& envelope, float& gain) {
+    int32_t peak = 0;
+    for (size_t i = 0; i < n; ++i) peak = std::max<int32_t>(peak, std::abs(static_cast<int32_t>(pcm[i])));
+    envelope = std::max(static_cast<float>(peak), envelope * 0.985f);
+    const float want = std::clamp(MIC_TARGET_PEAK / std::max(envelope, 1.0f), 1.0f, MIC_MAX_GAIN);
+    const float step = (want - gain) / static_cast<float>(n);
+    for (size_t i = 0; i < n; ++i) {
+        gain += step;
+        pcm[i] = static_cast<int16_t>(std::clamp(pcm[i] * gain, -32000.0f, 32000.0f));
+    }
+    gain = want;
+}
+
 void xiaozhi_opus_tx_task(void* /*arg*/) {
-    ESP_LOGI(TAG, "Xiaozhi Opus TX task started (32KB PSRAM stack, Core 1)");
+    float mic_envelope = 0.0f;
+    float mic_gain = 1.0f;
+    ESP_LOGI(TAG, "Xiaozhi Opus TX task started (32KB PSRAM stack, Core 0)");
     while (true) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30));
 
@@ -1099,6 +1126,8 @@ void xiaozhi_opus_tx_task(void* /*arg*/) {
 #if XIAOZHI_USE_OPUS
         if (g_ctx.opus_enc_reset_req.exchange(false) && g_ctx.opus_enc) {
             opus_encoder_ctl(g_ctx.opus_enc, OPUS_RESET_STATE);
+            mic_envelope = MIC_TARGET_PEAK / 4.0f;  // typical speech: x4 until this turn's level is known
+            mic_gain = 4.0f;
         }
 #else
         g_ctx.opus_enc_reset_req.store(false);
@@ -1117,8 +1146,12 @@ void xiaozhi_opus_tx_task(void* /*arg*/) {
             }
 #if XIAOZHI_USE_OPUS
             if (g_ctx.use_opus.load() && g_ctx.opus_enc && g_ctx.opus_tx_buf) {
+                const int64_t enc_t0 = esp_timer_get_time();
+                level_mic_frame(g_ctx.pcm_acc, PCM_FRAME_SAMPLES, mic_envelope, mic_gain);
                 int enc_len = opus_encode(g_ctx.opus_enc, g_ctx.pcm_acc, PCM_FRAME_SAMPLES,
                                           g_ctx.opus_tx_buf, OPUS_TX_PACKET_MAX);
+                const int64_t enc_t1 = esp_timer_get_time();
+                g_ctx.tx_encode_us += static_cast<uint32_t>(enc_t1 - enc_t0);
                 if (enc_len > 0 && g_ctx.tx_mtx &&
                     xSemaphoreTake(g_ctx.tx_mtx, pdMS_TO_TICKS(300)) == pdTRUE) {
                     const uint32_t tx_gen = g_ctx.ws_gen.load();
@@ -1133,6 +1166,7 @@ void xiaozhi_opus_tx_task(void* /*arg*/) {
                     }
                     int64_t dt_ms = now_ms() - t0;
                     xSemaphoreGive(g_ctx.tx_mtx);
+                    g_ctx.tx_send_us += static_cast<uint32_t>(esp_timer_get_time() - enc_t1);
                     if (sent > 0) {
                         g_ctx.consecutive_tx_fails = 0;
                         tx_ring_consume_frame();
@@ -1143,8 +1177,8 @@ void xiaozhi_opus_tx_task(void* /*arg*/) {
                                      static_cast<unsigned>(tx_ring_size()));
                         }
                         if (g_ctx.tx_frames_sent == 0 || (g_ctx.tx_frames_sent % 25U) == 0U) {
-                            ESP_LOGI(TAG, "Opus TX #%u: %d B, mic_peak=%d",
-                                     static_cast<unsigned>(g_ctx.tx_frames_sent), enc_len, static_cast<int>(peak));
+                            ESP_LOGI(TAG, "Opus TX #%u: %d B, mic_peak=%d, gain x%.1f",
+                                     static_cast<unsigned>(g_ctx.tx_frames_sent), enc_len, static_cast<int>(peak), mic_gain);
                         }
                         ++g_ctx.tx_frames_sent;
                         if (g_ctx.pre_roll_draining.load()) {
@@ -2078,19 +2112,20 @@ esp_err_t xiaozhi_bridge_init(const XiaozhiReadOnlyCallbacks* cbs) {
     g_ctx.opus_rx_pcm = static_cast<int16_t*>(heap_caps_malloc(MAX_OPUS_DECODE_SAMPLES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     g_ctx.opus_tx_buf = static_cast<uint8_t*>(heap_caps_malloc(OPUS_TX_PACKET_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (err_enc == OPUS_OK && err_dec == OPUS_OK && g_ctx.opus_enc && g_ctx.opus_dec) {
-        opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_BITRATE(16000));
+        opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_BITRATE(24000));
         opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_VBR(1));
         opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_COMPLEXITY(0));
         opus_encoder_ctl(g_ctx.opus_enc, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
         g_ctx.use_opus.store(true);
-        ESP_LOGI(TAG, "Opus 16kHz codec initialized (16kbps VBR, complexity=0)");
+        ESP_LOGI(TAG, "Opus 16kHz codec initialized (24kbps VBR, complexity=0)");
     }
 #endif
 
     xTaskCreatePinnedToCoreWithCaps(xiaozhi_worker_task, "xz_worker", 12288, nullptr, 4,
                                     &g_ctx.worker_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // Core 0: next to the speech front end and the LCD refills on core 1 encoding took longer than real time
     xTaskCreatePinnedToCoreWithCaps(xiaozhi_opus_tx_task, "xz_opus_tx", 32768, nullptr, 3,
-                                    &g_ctx.opus_tx_task, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                                    &g_ctx.opus_tx_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
     WakeWordCallbacks ww_cbs = {};
     ww_cbs.on_wake_word = on_afe_wake_word;
