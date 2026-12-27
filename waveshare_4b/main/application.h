@@ -30,6 +30,8 @@ public:
     void NotifyManualBrightness(uint8_t percent);
     void RequestSaveBrightness(uint8_t percent);
     void RequestSaveVolume(uint8_t percent);
+    void SetHandsFree(bool enabled);
+    void GetEffectiveDisplayAudio(uint8_t* out_brightness, uint8_t* out_volume) const;
     void RequestSaveLatchMode(bool enabled);
     void RequestSaveEyesStyle(uint8_t style);
     void ToggleFocusMode(uint32_t duration_sec = 1800);
@@ -60,6 +62,7 @@ private:
     int pending_save_volume_ = -1;
     int pending_save_latch_ = -1;
     int pending_save_eyes_style_ = -1;
+    int pending_save_hands_free_ = -1;
     bool initialized_ = false;
     bool tasks_started_ = false;
 };

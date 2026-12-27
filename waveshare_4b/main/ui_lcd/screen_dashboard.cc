@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "lab_door/nuc_hub_client.h"
 #include "ui_lcd_bridge.h"
+#include "screen_eyes.h"
 #include "ui_lcd_internal.h"
 #include "vn_font_16.h"
 
@@ -16,6 +17,7 @@ constexpr int64_t kLockdownHoldMs = 800;
 constexpr int64_t kUnlockCountdownMs = 3000;
 
 lv_obj_t* s_root = nullptr;
+lv_obj_t* s_stage = nullptr;
 AmbientEdge s_edge;
 
 // 4 Top clickable status pills
@@ -71,15 +73,14 @@ int64_t now_ms() { return esp_timer_get_time() / 1000LL; }
 void bump_activity() { s_last_activity_ms = now_ms(); }
 
 bool requires_hold_to_unlock() {
-    if (!s_has_cached_status) return false;
-    return s_cached_status.lockdown || !s_cached_status.allowed_now;
+    return ui_lcd_unlock_needs_hold();
 }
 
 void sync_intercom_button() {
     if (!s_lbl_ic || !s_btn_ic) return;
     bool on = nuc_hub_intercom_is_active();
-    lv_label_set_text(s_lbl_ic, on ? LV_SYMBOL_CALL "\nTẮT ĐÀM THOẠI" : LV_SYMBOL_CALL "\nĐÀM THOẠI");
-    lv_obj_set_style_bg_color(s_btn_ic, lv_color_hex(on ? 0xDC2626 : 0x0D9488), 0);
+    ui_set_text(s_lbl_ic, on ? LV_SYMBOL_CALL "\nTẮT ĐÀM THOẠI" : LV_SYMBOL_CALL "\nĐÀM THOẠI");
+    ui_set_bg(s_btn_ic, on ? 0xDC2626 : 0x0D9488);
 }
 
 void sync_unlock_button_visual() {
@@ -90,31 +91,27 @@ void sync_unlock_button_visual() {
         if (rem_s < 1) rem_s = 1;
         char buf[40];
         std::snprintf(buf, sizeof(buf), LV_SYMBOL_OK "\nĐang mở • %ds...", rem_s);
-        lv_label_set_text(s_lbl_unlock, buf);
-        lv_obj_set_style_bg_color(s_btn_unlock, lv_color_hex(0x15803D), 0);
+        ui_set_text(s_lbl_unlock, buf);
+        ui_set_bg(s_btn_unlock, 0x15803D);
         lv_obj_add_flag(s_bar_unlock, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
     if (requires_hold_to_unlock()) {
         const bool is_lockdown = s_has_cached_status && s_cached_status.lockdown;
-        lv_label_set_text(s_lbl_unlock, is_lockdown ? LV_SYMBOL_WARNING "\nGIỮ 0.8s (KHÓA)"
+        ui_set_text(s_lbl_unlock, is_lockdown ? LV_SYMBOL_WARNING "\nGIỮ 0.8s (KHÓA)"
                                                     : LV_SYMBOL_WARNING "\nGIỮ 0.8s ĐỂ MỞ");
-        lv_obj_set_style_bg_color(s_btn_unlock, lv_color_hex(is_lockdown ? 0x9A3412 : 0xB45309), 0);
+        ui_set_bg(s_btn_unlock, is_lockdown ? 0x9A3412 : 0xB45309);
         lv_obj_clear_flag(s_bar_unlock, LV_OBJ_FLAG_HIDDEN);
     } else {
-        lv_label_set_text(s_lbl_unlock, LV_SYMBOL_OK "\nMỞ CỬA CHÍNH");
-        lv_obj_set_style_bg_color(s_btn_unlock, lv_color_hex(0x16A34A), 0);
+        ui_set_text(s_lbl_unlock, LV_SYMBOL_OK "\nMỞ CỬA CHÍNH");
+        ui_set_bg(s_btn_unlock, 0x16A34A);
         lv_obj_add_flag(s_bar_unlock, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
 void trigger_unlock_now() {
-    esp_err_t err = door_desk_unlock_async("panel_4b");
-    if (err == ESP_ERR_TIMEOUT) {
-        ui_lcd_show_door_alert(DoorUiEvent::UnlockDenied, "Panel 4B", "Đang xử lý lệnh mở cửa...", 1500);
-        return;
-    }
+    if (!ui_lcd_unlock_from_panel()) return;
     s_unlock_countdown_until_ms = now_ms() + kUnlockCountdownMs;
     sync_unlock_button_visual();
 }
@@ -257,13 +254,13 @@ void refresh_recent_logs() {
             } else {
                 std::snprintf(line, sizeof(line), "%s • %s • %s", hm, meth_vi, res_vi);
             }
-            lv_label_set_text(s_lbl_log_rows[i], line);
-            lv_obj_set_style_text_color(s_lbl_log_rows[i], lv_color_hex(col), 0);
+            ui_set_text(s_lbl_log_rows[i], line);
+            ui_set_text_color(s_lbl_log_rows[i], col);
         } else if (i == 0 && count == 0) {
-            lv_label_set_text(s_lbl_log_rows[i], "Chưa có sự kiện ra/vào nào");
-            lv_obj_set_style_text_color(s_lbl_log_rows[i], lv_color_hex(0x64748B), 0);
+            ui_set_text(s_lbl_log_rows[i], "Chưa có sự kiện ra/vào nào");
+            ui_set_text_color(s_lbl_log_rows[i], 0x64748B);
         } else {
-            lv_label_set_text(s_lbl_log_rows[i], "");
+            ui_set_text(s_lbl_log_rows[i], "");
         }
     }
 }
@@ -383,6 +380,10 @@ void on_intercom_click(lv_event_t* e) {
 void dash_tick_cb(lv_timer_t* /*t*/) {
     if (!s_root || lv_scr_act() != s_root) return;
 
+    if (const lv_img_dsc_t* pic = screen_eyes_stage_backdrop(); pic && lv_img_get_src(s_stage) != pic) {
+        lv_img_set_src(s_stage, pic);
+    }
+
     // Update unlock countdown if active
     if (s_unlock_countdown_until_ms > 0) {
         sync_unlock_button_visual();
@@ -433,6 +434,7 @@ lv_obj_t* make_top_pill(lv_obj_t* parent, int x, int w, const char* txt,
     lv_obj_set_style_pad_all(pill, 0, 0);
     lv_obj_set_style_shadow_width(pill, 0, 0);
     lv_obj_clear_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_ext_click_area(pill, 6);
     if (cb) lv_obj_add_event_cb(pill, cb, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t* lbl = lv_label_create(pill);
@@ -483,6 +485,10 @@ lv_obj_t* screen_dashboard_create(void) {
     lv_obj_set_style_text_color(s_root, lv_color_hex(0xF8FAFC), 0);
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_root, on_root_event, LV_EVENT_ALL, nullptr);
+
+    s_stage = lv_img_create(s_root);
+    lv_obj_set_pos(s_stage, 0, 0);
+    lv_obj_clear_flag(s_stage, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
     // 1. Top Bar with 4 Interactive Status Pills (480x48, inner 464px: 108+8+108+8+124+8+100=464)
     lv_obj_t* bar = lv_obj_create(s_root);
@@ -541,6 +547,7 @@ lv_obj_t* screen_dashboard_create(void) {
     lv_obj_set_width(s_lbl_badge, 134);
     lv_label_set_long_mode(s_lbl_badge, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_align(s_lbl_badge, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(s_lbl_badge, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(s_lbl_badge);
 
     s_lbl_hours = lv_label_create(s_card_door);
@@ -607,6 +614,8 @@ lv_obj_t* screen_dashboard_create(void) {
     make_action_btn(s_root, 324, 384, 144, 82, 0x334155, 0x475569,
                     LV_SYMBOL_EYE_OPEN "\nMẮT AI", on_back_eyes);
 
+    ui_make_page_dots(s_root, 2, 0x34D399, 0x64748B);
+
     // Ambient 3px edge strips on top
     s_edge.create(s_root);
 
@@ -647,50 +656,32 @@ void screen_dashboard_update_status(const DoorStatus* status, const BatteryStatu
         }
 
         // Top 4 Status Pills
-        lv_label_set_text(s_lbl_wifi, status->sta_connected ? LV_SYMBOL_WIFI " STA" : LV_SYMBOL_WIFI " AP");
-        lv_obj_set_style_border_color(s_pill_wifi,
-                                      lv_color_hex(status->sta_connected ? 0x22C55E : 0xEF4444), 0);
-        lv_obj_set_style_text_color(s_lbl_wifi,
-                                    lv_color_hex(status->sta_connected ? 0x86EFAC : 0xFCA5A5), 0);
+        ui_set_text(s_lbl_wifi, status->sta_connected ? LV_SYMBOL_WIFI " Wi-Fi" : LV_SYMBOL_WIFI " AP");
+        ui_set_border(s_pill_wifi, status->sta_connected ? 0x22C55E : 0xEF4444);
+        ui_set_text_color(s_lbl_wifi, status->sta_connected ? 0x86EFAC : 0xFCA5A5);
 
-        lv_label_set_text(s_lbl_nuc, status->hub_online ? "NUC OK" : "NUC OFF");
-        lv_obj_set_style_border_color(s_pill_nuc,
-                                      lv_color_hex(status->hub_online ? 0x22C55E : 0xEF4444), 0);
-        lv_obj_set_style_text_color(s_lbl_nuc,
-                                    lv_color_hex(status->hub_online ? 0x86EFAC : 0xFCA5A5), 0);
+        ui_set_text(s_lbl_nuc, status->hub_online ? LV_SYMBOL_OK " NUC" : LV_SYMBOL_CLOSE " NUC");
+        ui_set_border(s_pill_nuc, status->hub_online ? 0x22C55E : 0xEF4444);
+        ui_set_text_color(s_lbl_nuc, status->hub_online ? 0x86EFAC : 0xFCA5A5);
 
-        XiaozhiDeviceInfo info = {};
-        xiaozhi_get_device_info(&info);
-        const bool act_pending = !info.connected && info.activation_code[0] != '\0';
-        if (status->xiaozhi_connected) {
-            lv_label_set_text(s_lbl_ai, LV_SYMBOL_AUDIO " AI OK");
-            lv_obj_set_style_border_color(s_pill_ai, lv_color_hex(0x38BDF8), 0);
-            lv_obj_set_style_text_color(s_lbl_ai, lv_color_hex(0x7DD3FC), 0);
-        } else if (act_pending) {
-            char abuf[24];
-            std::snprintf(abuf, sizeof(abuf), "Mã %.6s", info.activation_code);
-            lv_label_set_text(s_lbl_ai, abuf);
-            lv_obj_set_style_border_color(s_pill_ai, lv_color_hex(0xF59E0B), 0);
-            lv_obj_set_style_text_color(s_lbl_ai, lv_color_hex(0xFDE68A), 0);
-        } else {
-            lv_label_set_text(s_lbl_ai, "AI OFF");
-            lv_obj_set_style_border_color(s_pill_ai, lv_color_hex(0x64748B), 0);
-            lv_obj_set_style_text_color(s_lbl_ai, lv_color_hex(0x94A3B8), 0);
-        }
+        const AiPillLook ai = ui_lcd_ai_pill_look();
+        ui_set_text(s_lbl_ai, ai.text);
+        ui_set_border(s_pill_ai, ai.border);
+        ui_set_text_color(s_lbl_ai, ai.color);
 
         // Door status badge
         if (status->lockdown) {
-            lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0xDC2626), 0);
-            lv_label_set_text(s_lbl_badge, "Lockdown");
+            ui_set_bg(s_badge_door, 0xDC2626);
+            ui_set_text(s_lbl_badge, "Lockdown");
         } else if (status->latched_open) {
-            lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0x0284C7), 0);
-            lv_label_set_text(s_lbl_badge, "Đang giữ mở");
+            ui_set_bg(s_badge_door, 0x0284C7);
+            ui_set_text(s_lbl_badge, "Đang giữ mở");
         } else if (status->allowed_now) {
-            lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0x16A34A), 0);
-            lv_label_set_text(s_lbl_badge, "Trong giờ mở");
+            ui_set_bg(s_badge_door, 0x16A34A);
+            ui_set_text(s_lbl_badge, "Trong giờ mở");
         } else {
-            lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0xD97706), 0);
-            lv_label_set_text(s_lbl_badge, "Ngoài giờ");
+            ui_set_bg(s_badge_door, 0xD97706);
+            ui_set_text(s_lbl_badge, "Ngoài giờ");
         }
 
         // Hours + clock
@@ -710,7 +701,7 @@ void screen_dashboard_update_status(const DoorStatus* status, const BatteryStatu
         } else {
             std::snprintf(hbuf, sizeof(hbuf), "%s • Hôm nay đóng", hm);
         }
-        lv_label_set_text(s_lbl_hours, hbuf);
+        ui_set_text(s_lbl_hours, hbuf);
 
         const char* ip_str = (status->sta_connected && status->sta_ip[0] != '\0')
                                  ? status->sta_ip
@@ -720,7 +711,11 @@ void screen_dashboard_update_status(const DoorStatus* status, const BatteryStatu
                       ip_str,
                       status->cam_online ? "Online" : "Offline",
                       static_cast<unsigned>(status->enrolled_faces));
-        lv_label_set_text(s_lbl_ip, ipbuf);
+        if (status->iot_online > 0) {
+            const size_t used = std::strlen(ipbuf);
+            std::snprintf(ipbuf + used, sizeof(ipbuf) - used, " • %u thiết bị", static_cast<unsigned>(status->iot_online));
+        }
+        ui_set_text(s_lbl_ip, ipbuf);
 
         sync_unlock_button_visual();
     }
@@ -730,33 +725,25 @@ void screen_dashboard_update_status(const DoorStatus* status, const BatteryStatu
         std::snprintf(bbuf, sizeof(bbuf), "%s %u%%",
                       batt->charging ? LV_SYMBOL_CHARGE : LV_SYMBOL_BATTERY_FULL,
                       static_cast<unsigned>(batt->percent));
-        lv_label_set_text(s_lbl_batt, bbuf);
+        ui_set_text(s_lbl_batt, bbuf);
         uint32_t bcol = (batt->percent <= 20) ? 0xEF4444 : (batt->percent <= 45 ? 0xF59E0B : 0x22C55E);
-        lv_obj_set_style_border_color(s_pill_batt, lv_color_hex(bcol), 0);
+        ui_set_border(s_pill_batt, bcol);
     }
 }
 
 void screen_dashboard_set_xiaozhi_state(XiaozhiState state, const char* /*subtitle*/) {
     s_xz_state = state;
     if (!s_lbl_talk) return;
+    const char* txt = LV_SYMBOL_AUDIO "\nNÓI VỚI AI";
+    uint32_t bg = 0x0284C7;
     switch (state) {
-        case XiaozhiState::Connecting:
-            lv_label_set_text(s_lbl_talk, LV_SYMBOL_REFRESH "\nĐANG NỐI AI");
-            break;
-        case XiaozhiState::Listening:
-            lv_label_set_text(s_lbl_talk, LV_SYMBOL_OK "\nGỬI NGAY");
-            break;
-        case XiaozhiState::Thinking:
-            lv_label_set_text(s_lbl_talk, LV_SYMBOL_REFRESH "\nĐANG NGHĨ");
-            break;
-        case XiaozhiState::Speaking:
-            lv_label_set_text(s_lbl_talk, LV_SYMBOL_CLOSE "\nNGẮT LỜI");
-            break;
-        case XiaozhiState::FollowUp:
-            lv_label_set_text(s_lbl_talk, LV_SYMBOL_AUDIO "\nNÓI TIẾP");
-            break;
-        default:
-            lv_label_set_text(s_lbl_talk, LV_SYMBOL_AUDIO "\nNÓI VỚI AI");
-            break;
+        case XiaozhiState::Connecting: txt = LV_SYMBOL_REFRESH "\nĐANG NỐI AI"; bg = 0xB45309; break;
+        case XiaozhiState::Listening:  txt = LV_SYMBOL_OK "\nGỬI NGAY";         bg = 0x15803D; break;
+        case XiaozhiState::Thinking:   txt = LV_SYMBOL_REFRESH "\nĐANG NGHĨ";   bg = 0x6D28D9; break;
+        case XiaozhiState::Speaking:   txt = LV_SYMBOL_STOP "\nNGẮT LỜI";       bg = 0xDC2626; break;
+        case XiaozhiState::FollowUp:   txt = LV_SYMBOL_AUDIO "\nNÓI TIẾP";      break;
+        default: break;
     }
+    ui_set_text(s_lbl_talk, txt);
+    ui_set_bg(s_btn_talk, bg);
 }

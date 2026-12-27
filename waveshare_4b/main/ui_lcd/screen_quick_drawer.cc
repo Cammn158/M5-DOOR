@@ -22,6 +22,8 @@ lv_obj_t* s_sld_vol = nullptr;
 lv_obj_t* s_lbl_vol = nullptr;
 lv_obj_t* s_btn_focus = nullptr;
 lv_obj_t* s_lbl_focus = nullptr;
+lv_obj_t* s_btn_hands = nullptr;
+lv_obj_t* s_lbl_hands = nullptr;
 lv_obj_t* s_btn_unlock = nullptr;
 lv_obj_t* s_lbl_unlock = nullptr;
 lv_obj_t* s_bar_unlock = nullptr;
@@ -31,24 +33,18 @@ bool s_dragging = false;
 bool s_unlock_holding = false;
 bool s_unlock_fired = false;
 int64_t s_unlock_press_ms = 0;
-int s_cached_bright = -1;
-int s_cached_vol = -1;
 
 int64_t now_ms() { return esp_timer_get_time() / 1000LL; }
 
 bool requires_hold_to_unlock() {
-    const DoorStatus* st = ui_lcd_get_cached_status();
-    if (!st) return false;
-    return st->lockdown || !st->allowed_now;
+    return ui_lcd_unlock_needs_hold();
 }
 
 void save_brightness_nvs(uint8_t val) {
-    s_cached_bright = val;
     ui_lcd_request_save_brightness(val);
 }
 
 void save_volume_nvs(uint8_t val) {
-    s_cached_vol = val;
     ui_lcd_request_save_volume(val);
 }
 
@@ -61,24 +57,31 @@ void update_focus_button_ui() {
         if (rem_min < 1) rem_min = 1;
         char buf[32];
         std::snprintf(buf, sizeof(buf), LV_SYMBOL_MUTE "\nHọp %up", static_cast<unsigned>(rem_min));
-        lv_label_set_text(s_lbl_focus, buf);
-        lv_obj_set_style_bg_color(s_btn_focus, lv_color_hex(0xD97706), 0);
+        ui_set_text(s_lbl_focus, buf);
+        ui_set_bg(s_btn_focus, 0xD97706);
     } else {
-        lv_label_set_text(s_lbl_focus, LV_SYMBOL_BELL "\nHọp 30p");
-        lv_obj_set_style_bg_color(s_btn_focus, lv_color_hex(0x334155), 0);
+        ui_set_text(s_lbl_focus, LV_SYMBOL_BELL "\nHọp 30p");
+        ui_set_bg(s_btn_focus, 0x334155);
     }
+}
+
+void update_hands_free_button_ui() {
+    if (!s_btn_hands || !s_lbl_hands) return;
+    const bool on = xiaozhi_get_hands_free();
+    ui_set_text(s_lbl_hands, on ? LV_SYMBOL_AUDIO "\nTự nghe" : LV_SYMBOL_AUDIO "\nNghe: tắt");
+    ui_set_bg(s_btn_hands, on ? 0x0F766E : 0x334155);
 }
 
 void update_unlock_button_ui() {
     if (!s_btn_unlock || !s_lbl_unlock || !s_bar_unlock) return;
     bool hold_req = requires_hold_to_unlock();
     if (hold_req) {
-        lv_label_set_text(s_lbl_unlock, LV_SYMBOL_OK "\nGiữ 0.8s");
-        lv_obj_set_style_bg_color(s_btn_unlock, lv_color_hex(0xB45309), 0);
+        ui_set_text(s_lbl_unlock, LV_SYMBOL_OK "\nGiữ 0.8s");
+        ui_set_bg(s_btn_unlock, 0xB45309);
         lv_obj_clear_flag(s_bar_unlock, LV_OBJ_FLAG_HIDDEN);
     } else {
-        lv_label_set_text(s_lbl_unlock, LV_SYMBOL_OK "\nMở cửa");
-        lv_obj_set_style_bg_color(s_btn_unlock, lv_color_hex(0x16A34A), 0);
+        ui_set_text(s_lbl_unlock, LV_SYMBOL_OK "\nMở cửa");
+        ui_set_bg(s_btn_unlock, 0x16A34A);
         lv_obj_add_flag(s_bar_unlock, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -106,7 +109,7 @@ void unlock_hold_tick_cb(lv_timer_t* /*t*/) {
     if (elapsed >= kLockdownHoldMs) {
         s_unlock_fired = true;
         stop_hold_timer();
-        door_desk_unlock_async("panel_4b");
+        ui_lcd_unlock_from_panel();
         screen_quick_drawer_hide();
     }
 }
@@ -191,6 +194,13 @@ void on_focus_click(lv_event_t* e) {
     update_focus_button_ui();
 }
 
+void on_hands_free_click(lv_event_t* e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    ui_lcd_note_user_touch();
+    ui_lcd_set_hands_free(!xiaozhi_get_hands_free());
+    update_hands_free_button_ui();
+}
+
 void on_unlock_event(lv_event_t* e) {
     lv_event_code_t code = lv_event_get_code(e);
     ui_lcd_note_user_touch();
@@ -209,7 +219,7 @@ void on_unlock_event(lv_event_t* e) {
         }
     } else if (code == LV_EVENT_CLICKED) {
         if (!requires_hold_to_unlock()) {
-            door_desk_unlock_async("panel_4b");
+            ui_lcd_unlock_from_panel();
             screen_quick_drawer_hide();
         }
     }
@@ -237,6 +247,7 @@ void style_slider(lv_obj_t* sld, uint32_t ind_hex) {
     lv_obj_set_style_pad_all(sld, 7, LV_PART_KNOB);
     lv_obj_set_style_shadow_width(sld, 0, LV_PART_KNOB);
     lv_obj_clear_flag(sld, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_ext_click_area(sld, 14);
 }
 
 lv_obj_t* make_quick_btn(lv_obj_t* parent, int x, int w, uint32_t bg_hex,
@@ -270,15 +281,9 @@ void screen_quick_drawer_show(lv_obj_t* parent) {
 
     uint8_t cur_bright = 90;
     uint8_t cur_vol = 80;
-    door_get_display_audio(&cur_bright, &cur_vol);
+    ui_lcd_get_display_audio(&cur_bright, &cur_vol);
     cur_bright = std::clamp<uint8_t>(cur_bright, 10, 100);
     cur_vol = std::clamp<uint8_t>(cur_vol, 0, 100);
-    if (s_cached_bright >= 10 && s_cached_bright <= 100) {
-        cur_bright = static_cast<uint8_t>(s_cached_bright);
-    }
-    if (s_cached_vol >= 0 && s_cached_vol <= 100) {
-        cur_vol = static_cast<uint8_t>(s_cached_vol);
-    }
 
     s_backdrop = lv_obj_create(parent);
     lv_obj_set_size(s_backdrop, 480, 480);
@@ -326,7 +331,8 @@ void screen_quick_drawer_show(lv_obj_t* parent) {
     lv_obj_set_pos(title, 4, 8);
 
     lv_obj_t* btn_close = lv_btn_create(s_sheet);
-    lv_obj_set_size(btn_close, 36, 28);
+    lv_obj_set_size(btn_close, 48, 32);
+    lv_obj_set_ext_click_area(btn_close, 12);
     lv_obj_align(btn_close, LV_ALIGN_TOP_RIGHT, 0, 2);
     lv_obj_set_style_bg_color(btn_close, lv_color_hex(0x1E293B), 0);
     lv_obj_set_style_radius(btn_close, 8, 0);
@@ -379,14 +385,17 @@ void screen_quick_drawer_show(lv_obj_t* parent) {
     lv_obj_set_style_text_align(s_lbl_vol, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_pos(s_lbl_vol, 352, 98);
 
-    // Row 3: 3 Quick Action Buttons (inner width = 440 - 4 - 24 = 412 px -> 3 x 130 + 2 x 11 = 412)
-    s_btn_focus = make_quick_btn(s_sheet, 0, 130, 0x334155, LV_SYMBOL_BELL "\nHọp 30p", &s_lbl_focus);
+    // Row 3: 4 Quick Action Buttons (inner width = 440 - 4 - 24 = 412 px -> 4 x 97 + 3 x 8 = 412)
+    s_btn_focus = make_quick_btn(s_sheet, 0, 97, 0x334155, LV_SYMBOL_BELL "\nHọp 30p", &s_lbl_focus);
     lv_obj_add_event_cb(s_btn_focus, on_focus_click, LV_EVENT_CLICKED, nullptr);
 
-    s_btn_unlock = make_quick_btn(s_sheet, 141, 130, 0x16A34A, LV_SYMBOL_OK "\nMở cửa", &s_lbl_unlock);
+    s_btn_hands = make_quick_btn(s_sheet, 105, 97, 0x334155, LV_SYMBOL_AUDIO "\nTự nghe", &s_lbl_hands);
+    lv_obj_add_event_cb(s_btn_hands, on_hands_free_click, LV_EVENT_CLICKED, nullptr);
+
+    s_btn_unlock = make_quick_btn(s_sheet, 210, 97, 0x16A34A, LV_SYMBOL_OK "\nMở cửa", &s_lbl_unlock);
     lv_obj_add_event_cb(s_btn_unlock, on_unlock_event, LV_EVENT_ALL, nullptr);
     s_bar_unlock = lv_bar_create(s_btn_unlock);
-    lv_obj_set_size(s_bar_unlock, 114, 6);
+    lv_obj_set_size(s_bar_unlock, 81, 6);
     lv_obj_align(s_bar_unlock, LV_ALIGN_BOTTOM_MID, 0, -2);
     lv_bar_set_range(s_bar_unlock, 0, 100);
     lv_bar_set_value(s_bar_unlock, 0, LV_ANIM_OFF);
@@ -396,10 +405,11 @@ void screen_quick_drawer_show(lv_obj_t* parent) {
     lv_obj_set_style_radius(s_bar_unlock, 3, LV_PART_INDICATOR);
     lv_obj_add_flag(s_bar_unlock, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t* btn_qr = make_quick_btn(s_sheet, 282, 130, 0x0284C7, LV_SYMBOL_WIFI "\nQR Admin", nullptr);
+    lv_obj_t* btn_qr = make_quick_btn(s_sheet, 315, 97, 0x0284C7, LV_SYMBOL_WIFI "\nQR Admin", nullptr);
     lv_obj_add_event_cb(btn_qr, on_qr_click, LV_EVENT_CLICKED, nullptr);
 
     update_focus_button_ui();
+    update_hands_free_button_ui();
     update_unlock_button_ui();
 }
 
@@ -416,6 +426,8 @@ void screen_quick_drawer_hide(void) {
         s_lbl_vol = nullptr;
         s_btn_focus = nullptr;
         s_lbl_focus = nullptr;
+        s_btn_hands = nullptr;
+        s_lbl_hands = nullptr;
         s_btn_unlock = nullptr;
         s_lbl_unlock = nullptr;
         s_bar_unlock = nullptr;
@@ -433,5 +445,6 @@ bool screen_quick_drawer_is_dragging(void) {
 void screen_quick_drawer_refresh_state(void) {
     if (!s_backdrop) return;
     update_focus_button_ui();
+    update_hands_free_button_ui();
     update_unlock_button_ui();
 }

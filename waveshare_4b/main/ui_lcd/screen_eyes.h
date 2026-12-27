@@ -8,6 +8,8 @@
 #include "xiaozhi_bridge.h"
 
 lv_obj_t* screen_eyes_create(void);
+// Studio picture shared by the other faces; null until it is painted (or without memory for it).
+const lv_img_dsc_t* screen_eyes_stage_backdrop(void);
 void screen_eyes_set_state(XiaozhiState state, const char* subtitle);
 void screen_eyes_set_tool_activity(const char* tool_name, bool active);
 void screen_eyes_set_emotion(XiaozhiEmotion emotion);

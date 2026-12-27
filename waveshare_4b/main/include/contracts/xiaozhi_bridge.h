@@ -20,6 +20,13 @@ enum class XiaozhiState {
     FollowUp = 6,
 };
 
+// Real state of the always-on socket to the AI server (not just "configured").
+enum class XiaozhiLink {
+    Offline = 0,
+    Connecting = 1,
+    Online = 2,
+};
+
 enum class XiaozhiEmotion {
     Neutral = 0,
     Happy,
@@ -61,6 +68,8 @@ struct XiaozhiReadOnlyCallbacks {
     esp_err_t (*switch_screen)(const char* screen_name);
     esp_err_t (*set_focus_mode)(bool enabled, uint32_t duration_sec);
     esp_err_t (*set_eyes_expression)(XiaozhiEmotion emotion, int style, uint32_t duration_ms);
+    bool (*list_devices)(char* out_json, size_t out_len);
+    bool (*control_device)(const char* args_json, char* out_json, size_t out_len);
     size_t (*get_recent_logs)(AccessLogEntry* out_entries, size_t max_entries);
     void (*on_state_change)(XiaozhiState state, const char* subtitle);
     void (*on_emotion_change)(XiaozhiEmotion emotion);
@@ -79,7 +88,8 @@ struct XiaozhiDeviceInfo {
 
 esp_err_t xiaozhi_bridge_init(const XiaozhiReadOnlyCallbacks* cbs);
 XiaozhiState xiaozhi_get_state(void);
-bool xiaozhi_is_connected(void);
+bool xiaozhi_is_connected(void);  // configured and activated; see xiaozhi_get_link for the socket
+XiaozhiLink xiaozhi_get_link(void);
 bool xiaozhi_is_session_busy(void);
 bool xiaozhi_is_closing_turn(void);
 bool xiaozhi_is_wake_word_active(void);
@@ -114,5 +124,9 @@ esp_err_t xiaozhi_apply_wake_config(bool wake_word_enabled,
 void xiaozhi_get_active_wake_label(char* out, size_t len);
 void xiaozhi_set_mic_paused(bool paused);
 void xiaozhi_set_focus_mode(bool enabled);
+// Hands-free: while idle, someone talking near the panel starts a turn without wake word or touch.
+void xiaozhi_set_hands_free(bool enabled);
+bool xiaozhi_get_hands_free(void);
+bool xiaozhi_is_hands_free_live(void);  // enabled, and nothing (meeting mode, intercom, lost link) blocks it
 
 XiaozhiEmotion xiaozhi_parse_emotion(const char* name);

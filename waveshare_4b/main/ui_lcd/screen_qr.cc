@@ -7,7 +7,22 @@
 
 namespace {
 
+constexpr uint32_t kAutoCloseMs = 60000;  // it shows the Wi-Fi password
+
 lv_obj_t* s_overlay = nullptr;
+lv_timer_t* s_close_timer = nullptr;
+
+void on_auto_close(lv_timer_t* /*t*/) { screen_qr_hide(); }
+
+// In a WIFI: code these characters must be escaped or phones read the wrong name or password.
+void append_escaped(char* out, size_t cap, const char* src) {
+    size_t n = std::strlen(out);
+    for (; *src && n + 2 < cap; ++src) {
+        if (std::strchr("\\;,:\"", *src)) out[n++] = '\\';
+        out[n++] = *src;
+    }
+    out[n] = '\0';
+}
 
 void on_close_click(lv_event_t* e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
@@ -59,13 +74,18 @@ void screen_qr_show(lv_obj_t* parent, const char* ssid, const char* pass, const 
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 0);
 
     const char* url_str = (url && url[0]) ? url : "http://192.168.4.1/";
-    char qr_buf[224] = {};
+    char qr_buf[256] = {};
     if (is_admin_url || !ssid || !ssid[0]) {
         std::snprintf(qr_buf, sizeof(qr_buf), "%s", url_str);
-    } else if (pass && pass[0]) {
-        std::snprintf(qr_buf, sizeof(qr_buf), "WIFI:T:WPA;S:%s;P:%s;;", ssid, pass);
     } else {
-        std::snprintf(qr_buf, sizeof(qr_buf), "WIFI:T:nopass;S:%s;;", ssid);
+        const bool secured = pass && pass[0];
+        std::snprintf(qr_buf, sizeof(qr_buf), "WIFI:T:%s;S:", secured ? "WPA" : "nopass");
+        append_escaped(qr_buf, sizeof(qr_buf) - 8, ssid);
+        if (secured) {
+            std::strcat(qr_buf, ";P:");
+            append_escaped(qr_buf, sizeof(qr_buf) - 3, pass);
+        }
+        std::strcat(qr_buf, ";;");
     }
     lv_obj_t* qr = lv_qrcode_create(card, 196, lv_color_hex(0x000000), lv_color_hex(0xFFFFFF));
     lv_qrcode_update(qr, qr_buf, static_cast<uint32_t>(std::strlen(qr_buf)));
@@ -94,9 +114,15 @@ void screen_qr_show(lv_obj_t* parent, const char* ssid, const char* pass, const 
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(0x94A3B8), 0);
     lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, 0);
+
+    s_close_timer = lv_timer_create(on_auto_close, kAutoCloseMs, nullptr);
 }
 
 void screen_qr_hide(void) {
+    if (s_close_timer) {
+        lv_timer_del(s_close_timer);
+        s_close_timer = nullptr;
+    }
     if (s_overlay) {
         lv_obj_del(s_overlay);
         s_overlay = nullptr;

@@ -241,7 +241,7 @@ void init_defaults(DoorConfig& cfg) {
                   sizeof(cfg.xiaozhi.ws_url),
                   "wss://aclab-3.tail700392.ts.net/xiaozhi/v1/");
     copy_trunc(cfg.xiaozhi.manager_url, sizeof(cfg.xiaozhi.manager_url), DEFAULT_XIAOZHI_BASE);
-    cfg.xiaozhi.volume = 80;
+    cfg.xiaozhi.volume = 100;
     cfg.xiaozhi.brightness = 90;
     cfg.xiaozhi.wake_word_enabled = true;
     cfg.xiaozhi.aec_enabled = true;

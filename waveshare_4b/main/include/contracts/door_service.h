@@ -147,6 +147,7 @@ struct DoorStatus {
     bool latch_mode;
     bool hub_enabled;
     bool hub_online;
+    uint8_t iot_online;  // ESP-NOW devices heard recently
 };
 
 struct FaceRecord {

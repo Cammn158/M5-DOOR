@@ -12,6 +12,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "iot/now_hub.h"
+#include "nvs.h"
 #include "lab_door/nuc_hub_client.h"
 #include "net_portal/dns_captive_server.h"
 #include "net_portal/wifi_dual_manager.h"
@@ -20,10 +22,12 @@
 namespace {
 
 constexpr const char* TAG = "app_4b";
+constexpr const char* NVS_NS_PANEL = "panel_ui";
+constexpr const char* NVS_KEY_HANDS_FREE = "hands_free";
 constexpr uint32_t LVGL_LOOP_PERIOD_MS = 20;
 constexpr uint32_t STATUS_LOOP_PERIOD_MS = 1000;
 constexpr uint32_t DOOR_ALERT_DEFAULT_MS = 3000;
-constexpr uint32_t DOOR_ALERT_BELL_MS = 6000;
+constexpr uint32_t DOOR_ALERT_BELL_MS = 15000;
 constexpr uint8_t NIGHT_DIM_BRIGHTNESS = 25;
 constexpr uint8_t NIGHT_WAKE_BRIGHTNESS = 85;
 constexpr int64_t NIGHT_WAKE_HOLD_MS = 12000;
@@ -103,8 +107,8 @@ esp_err_t cb_set_audio_display(int volume, int brightness) {
 
 esp_err_t cb_adjust_audio_display(int volume_delta, int brightness_delta, uint8_t* out_vol, uint8_t* out_bright) {
     uint8_t cur_b = 90, cur_v = 80;
-    door_get_display_audio(&cur_b, &cur_v);
     auto& app = Application::GetInstance();
+    app.GetEffectiveDisplayAudio(&cur_b, &cur_v);
     if (volume_delta != 0) {
         int next_v = std::clamp(static_cast<int>(cur_v) + volume_delta, 0, 100);
         cur_v = static_cast<uint8_t>(next_v);
@@ -243,6 +247,13 @@ esp_err_t Application::Init() {
         day_brightness_ = std::clamp<uint8_t>(xz_cfg.brightness, 10, 100);
     }
 
+    nvs_handle_t nvs = 0;
+    if (nvs_open(NVS_NS_PANEL, NVS_READONLY, &nvs) == ESP_OK) {
+        uint8_t on = 1;
+        if (nvs_get_u8(nvs, NVS_KEY_HANDS_FREE, &on) == ESP_OK) xiaozhi_set_hands_free(on != 0);
+        nvs_close(nvs);
+    }
+
     door_register_event_callback(cb_on_door_event);
 
     XiaozhiReadOnlyCallbacks cbs = {};
@@ -258,6 +269,8 @@ esp_err_t Application::Init() {
     cbs.switch_screen = cb_switch_screen;
     cbs.set_focus_mode = cb_set_focus_mode;
     cbs.set_eyes_expression = cb_set_eyes_expression;
+    cbs.list_devices = now_hub_list;
+    cbs.control_device = now_hub_control;
     cbs.get_recent_logs = cb_get_recent_logs;
     cbs.on_state_change = cb_on_state_change;
     cbs.on_emotion_change = cb_on_emotion_change;
@@ -312,6 +325,7 @@ DoorStatus Application::GetEnrichedStatus() {
     st.xiaozhi_connected = xiaozhi_is_connected();
     st.xiaozhi_state = static_cast<uint8_t>(xiaozhi_get_state());
     st.wake_word_active = xiaozhi_is_wake_word_active();
+    st.iot_online = static_cast<uint8_t>(now_hub_online_count());
     return st;
 }
 
@@ -365,10 +379,32 @@ void Application::RequestSaveVolume(uint8_t percent) {
     }
 }
 
+void Application::GetEffectiveDisplayAudio(uint8_t* out_brightness, uint8_t* out_volume) const {
+    uint8_t b = 90, v = 80;
+    door_get_display_audio(&b, &v);
+    if (s_state_mtx) {
+        xSemaphoreTake(s_state_mtx, portMAX_DELAY);
+        if (pending_save_brightness_ >= 0) b = static_cast<uint8_t>(pending_save_brightness_);
+        if (pending_save_volume_ >= 0) v = static_cast<uint8_t>(pending_save_volume_);
+        xSemaphoreGive(s_state_mtx);
+    }
+    if (out_brightness) *out_brightness = b;
+    if (out_volume) *out_volume = v;
+}
+
 void Application::RequestSaveLatchMode(bool enabled) {
     if (s_state_mtx) {
         xSemaphoreTake(s_state_mtx, portMAX_DELAY);
         pending_save_latch_ = enabled ? 1 : 0;
+        xSemaphoreGive(s_state_mtx);
+    }
+}
+
+void Application::SetHandsFree(bool enabled) {
+    xiaozhi_set_hands_free(enabled);
+    if (s_state_mtx) {
+        xSemaphoreTake(s_state_mtx, portMAX_DELAY);
+        pending_save_hands_free_ = enabled ? 1 : 0;
         xSemaphoreGive(s_state_mtx);
     }
 }
@@ -581,6 +617,7 @@ void Application::Tick1s() {
     int save_v = -1;
     int save_latch = -1;
     int save_style = -1;
+    int save_hands_free = -1;
     if (s_state_mtx) {
         xSemaphoreTake(s_state_mtx, portMAX_DELAY);
         save_b = pending_save_brightness_;
@@ -591,10 +628,22 @@ void Application::Tick1s() {
         pending_save_volume_ = -1;
         pending_save_latch_ = -1;
         pending_save_eyes_style_ = -1;
+        save_hands_free = pending_save_hands_free_;
+        pending_save_hands_free_ = -1;
         xSemaphoreGive(s_state_mtx);
     }
     if (save_b >= 0 || save_v >= 0) {
         door_set_display_audio(save_b, save_v);
+    }
+    if (save_hands_free >= 0) {
+        nvs_handle_t h = 0;
+        esp_err_t err = nvs_open(NVS_NS_PANEL, NVS_READWRITE, &h);
+        if (err == ESP_OK) {
+            err = nvs_set_u8(h, NVS_KEY_HANDS_FREE, static_cast<uint8_t>(save_hands_free));
+            if (err == ESP_OK) err = nvs_commit(h);
+            nvs_close(h);
+        }
+        if (err != ESP_OK) ESP_LOGE(TAG, "Saving hands-free failed: %s", esp_err_to_name(err));
     }
     if (save_latch >= 0) {
         door_set_latch_mode(save_latch == 1);

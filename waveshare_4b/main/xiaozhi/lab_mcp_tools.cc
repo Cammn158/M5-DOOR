@@ -44,6 +44,8 @@ constexpr ToolMeta kTools[] = {
     {"lab.unlock_door", "Unlock and open AC Lab door immediately."},
     {"lab.lock_door", "Lock and close AC Lab door immediately."},
     {"lab.set_door_latch", "Enable or disable door latch-open mode (keep door unlocked)."},
+    {"lab.list_devices", "List lab IoT devices (lights, fans, sockets, sensors) with their state and whether they are online."},
+    {"lab.control_device", "Control a lab IoT device by name: on/off, brightness, color, or any field of its state. Report success only if ok=true."},
     {"panel.set_audio_display", "Set exact speaker volume (0..100) and/or LCD brightness (10..100)."},
     {"panel.adjust_audio_display", "Increase or decrease speaker volume and/or LCD brightness by delta or up/down."},
     {"panel.switch_screen", "Switch panel screen: eyes, clock, dashboard, or qr (supports EN/VI)."},
@@ -398,6 +400,16 @@ cJSON* build_tools_list_result(const cJSON* id_item) {
             add_prop(props, "actor", "string", "Requester name");
         } else if (std::strcmp(n, "lab.set_door_latch") == 0) {
             add_prop(props, "enabled", "boolean", "true=keep open, false=auto lock");
+        } else if (std::strcmp(n, "lab.control_device") == 0) {
+            add_prop(props, "device", "string", "Device name, e.g. đèn lab");
+            add_prop(props, "on", "boolean", "true=on, false=off");
+            add_prop(props, "brightness", "integer", "1..100");
+            add_prop(props, "color", "string", "đỏ|cam|vàng|xanh lá|xanh dương|tím|hồng|trắng|trắng ấm");
+            add_prop(props, "field", "string", "Other state field, see lab.list_devices");
+            add_prop(props, "value", "string", "New value of field");
+            cJSON* required = cJSON_CreateArray();
+            cJSON_AddItemToArray(required, cJSON_CreateString("device"));
+            cJSON_AddItemToObject(schema, "required", required);
         } else if (std::strcmp(n, "panel.set_audio_display") == 0) {
             add_prop(props, "volume", "integer", "0..100");
             add_prop(props, "brightness", "integer", "10..100");
@@ -624,6 +636,25 @@ cJSON* handle_tool_call(const cJSON* id_item, const cJSON* params) {
         std::snprintf(buf, sizeof(buf), "{\"ok\":%s,\"latch_mode\":%s}",
                       err == ESP_OK ? "true" : "false", enabled ? "true" : "false");
         return make_tool_text_result(id_item, buf, err != ESP_OK);
+    }
+
+    const bool list_devices = std::strcmp(name, "lab.list_devices") == 0;
+    if (list_devices || std::strcmp(name, "lab.control_device") == 0) {
+        constexpr size_t DEVICES_CAP = 5120;
+        char* buf = static_cast<char*>(psram_alloc(DEVICES_CAP));
+        if (!buf) return make_tool_text_result(id_item, "{\"ok\":false,\"error\":\"no_mem\"}", true);
+        std::snprintf(buf, DEVICES_CAP, "{\"ok\":false}");
+        bool ok = false;
+        if (list_devices) {
+            ok = g_cbs.list_devices && g_cbs.list_devices(buf, DEVICES_CAP);
+        } else if (g_cbs.control_device) {
+            char* args_json = cJSON_PrintUnformatted(args);
+            ok = g_cbs.control_device(args_json, buf, DEVICES_CAP);
+            cJSON_free(args_json);
+        }
+        cJSON* res = make_tool_text_result(id_item, buf, !ok);
+        std::free(buf);
+        return res;
     }
 
     if (std::strcmp(name, "panel.set_audio_display") == 0) {

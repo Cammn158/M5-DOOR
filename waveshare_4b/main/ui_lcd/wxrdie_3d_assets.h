@@ -104,8 +104,8 @@ inline bool bake_nose(lv_img_dsc_t& dsc, bool devil_mode) {
                 float nspec = std::pow(nh, 18.0f) * 0.65f;
                 float edge = clamp01((1.0f - nr2) * 5.0f);
                 float R = (devil_mode ? 236.0f : 252.0f) * (0.86f + 0.16f * ndiff) + 255.0f * nspec;
-                float G = (devil_mode ? 78.0f : 190.0f) * (0.82f + 0.22f * ndiff) + 255.0f * nspec;
-                float B = (devil_mode ? 68.0f : 158.0f) * (0.80f + 0.24f * ndiff) + 255.0f * nspec;
+                float G = (devil_mode ? 78.0f : 172.0f) * (0.82f + 0.22f * ndiff) + 255.0f * nspec;
+                float B = (devil_mode ? 68.0f : 142.0f) * (0.80f + 0.24f * ndiff) + 255.0f * nspec;
                 write_rgba5658_dithered(buf + (y * W + x) * 3, x, y, R, G, B, edge * 255.0f);
             } else {
                 // Soft warm cast shadow directly underneath the 3D nose

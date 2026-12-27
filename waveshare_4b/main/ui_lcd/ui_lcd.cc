@@ -260,7 +260,7 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
     if (snap.dirty_alert) {
         ui_lcd_notify_door_event_edge(snap.alert_evt);
         screen_eyes_on_door_event(snap.alert_evt, snap.alert_actor, snap.alert_detail);
-        screen_door_alert_show(lv_scr_act(), snap.alert_evt, snap.alert_actor,
+        screen_door_alert_show(lv_layer_top(), snap.alert_evt, snap.alert_actor,
                                snap.alert_detail, snap.alert_duration_ms);
     }
 }
@@ -291,9 +291,58 @@ void ui_lcd_trigger_context_qr(void) {
     open_context_qr_on_lvgl();
 }
 
+bool ui_lcd_unlock_needs_hold(void) {
+    return g_has_cached_status && (g_cached_status.lockdown || !g_cached_status.allowed_now);
+}
+
+bool ui_lcd_unlock_from_panel(void) {
+    esp_err_t err = door_desk_unlock_async("panel_4b");
+    if (err == ESP_OK) return true;
+    ui_lcd_show_door_alert(DoorUiEvent::UnlockDenied, "Panel 4B",
+                           err == ESP_ERR_TIMEOUT ? "Đang xử lý lệnh trước, thử lại sau giây lát"
+                                                  : "Không gửi được lệnh mở cửa",
+                           2000);
+    return false;
+}
+
+void ui_lcd_get_display_audio(uint8_t* out_brightness, uint8_t* out_volume) {
+    Application::GetInstance().GetEffectiveDisplayAudio(out_brightness, out_volume);
+}
+
+AiPillLook ui_lcd_ai_pill_look(void) {
+    AiPillLook look = {};
+    XiaozhiDeviceInfo info = {};
+    xiaozhi_get_device_info(&info);
+    if (!info.connected && info.activation_code[0] != '\0') {
+        std::snprintf(look.text, sizeof(look.text), "Mã %.6s", info.activation_code);
+        look.border = 0xF59E0B;
+        look.color = 0xFDE68A;
+        return look;
+    }
+    switch (xiaozhi_get_link()) {
+        case XiaozhiLink::Online:
+            std::snprintf(look.text, sizeof(look.text), LV_SYMBOL_OK " AI");
+            look.border = 0x38BDF8;
+            look.color = 0x7DD3FC;
+            break;
+        case XiaozhiLink::Connecting:
+            std::snprintf(look.text, sizeof(look.text), LV_SYMBOL_REFRESH " AI");
+            look.border = 0xF59E0B;
+            look.color = 0xFDE68A;
+            break;
+        default:
+            std::snprintf(look.text, sizeof(look.text), LV_SYMBOL_CLOSE " AI");
+            look.border = 0xEF4444;
+            look.color = 0xFCA5A5;
+            break;
+    }
+    return look;
+}
+
 bool ui_lcd_is_idle_frozen(void) {
     if (screen_quick_drawer_is_open() || screen_quick_drawer_is_dragging()) return true;
     if (screen_qr_is_open()) return true;
+    if (screen_door_alert_is_open()) return true;
     if (nuc_hub_intercom_is_active()) return true;
     lv_indev_t* indev = lv_indev_get_next(nullptr);
     while (indev) {
@@ -325,6 +374,10 @@ void ui_lcd_request_save_volume(uint8_t percent) {
     Application::GetInstance().RequestSaveVolume(percent);
 }
 
+void ui_lcd_set_hands_free(bool enabled) {
+    Application::GetInstance().SetHandsFree(enabled);
+}
+
 void ui_lcd_request_toggle_focus_30m(void) {
     Application::GetInstance().ToggleFocusMode(1800);
 }
@@ -345,7 +398,7 @@ const DoorStatus* ui_lcd_get_cached_status(void) {
 void ui_lcd_notify_door_event_edge(DoorUiEvent evt) {
     int64_t t = now_ms();
     if (evt == DoorUiEvent::DoorbellRung) {
-        g_bell_edge_until_ms = t + 6500;
+        g_bell_edge_until_ms = t + 15000;
     } else if (evt == DoorUiEvent::UnlockOk || evt == DoorUiEvent::FaceMatched) {
         g_unlock_edge_until_ms = t + 4000;
     } else if (evt == DoorUiEvent::UnlockDenied || evt == DoorUiEvent::FaceDenied) {

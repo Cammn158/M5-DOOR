@@ -4,17 +4,21 @@
 #include <cstring>
 #include <ctime>
 
+#include "clock_font_112.h"
 #include "esp_timer.h"
 #include "lab_door/nuc_hub_client.h"
 #include "ui_lcd_bridge.h"
+#include "screen_eyes.h"
 #include "ui_lcd_internal.h"
 #include "vn_font_16.h"
 
 namespace {
 
-constexpr const char* kVnWeekdays[7] = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
+constexpr const char* kVnWeekdays[7] = {
+    "Chủ nhật", "Thứ hai", "Thứ ba", "Thứ tư", "Thứ năm", "Thứ sáu", "Thứ bảy"};
 
 lv_obj_t* s_root = nullptr;
+lv_obj_t* s_stage = nullptr;
 lv_obj_t* s_mini_eye_l = nullptr;
 lv_obj_t* s_mini_eye_r = nullptr;
 lv_obj_t* s_lbl_time = nullptr;
@@ -36,18 +40,20 @@ lv_timer_t* s_tick_timer = nullptr;
 AmbientEdge s_edge;
 XiaozhiState s_xz_state = XiaozhiState::Idle;
 char s_last_hhmm[8] = {};
-char s_last_date[32] = {};
+char s_last_date[40] = {};
 uint32_t s_tick_cnt = 0;
 bool s_blinking = false;
 
 uint32_t pick_mini_eye_hex(XiaozhiState st) {
     if (ui_lcd_is_night_mode() && st == XiaozhiState::Idle) return 0x1E6091;
     switch (st) {
+        case XiaozhiState::Connecting: return 0xF59E0B;
+        case XiaozhiState::FollowUp:
         case XiaozhiState::Listening: return 0x22D3EE;
         case XiaozhiState::Thinking:  return 0xA78BFA;
         case XiaozhiState::Speaking:  return 0x22C55E;
         case XiaozhiState::Error:     return 0xEF4444;
-        default:                      return 0x38BDF8;
+        default:                      return 0x34D399;
     }
 }
 
@@ -75,7 +81,7 @@ void refresh_clock_from_rtc() {
             lv_label_set_text(s_lbl_time, s_last_hhmm);
         }
         int wday = (t.tm_wday >= 0 && t.tm_wday <= 6) ? t.tm_wday : 0;
-        char dbuf[32];
+        char dbuf[40];
         std::snprintf(dbuf, sizeof(dbuf), "%s, %02d/%02d/%04d",
                       kVnWeekdays[wday], t.tm_mday, t.tm_mon + 1, t.tm_year + 1900);
         if (std::strcmp(dbuf, s_last_date) != 0) {
@@ -95,14 +101,14 @@ void update_mode_badge() {
         if (rem_min < 1) rem_min = 1;
         char buf[64];
         std::snprintf(buf, sizeof(buf), LV_SYMBOL_MUTE " Chế độ Họp • còn %up", static_cast<unsigned>(rem_min));
-        lv_label_set_text(s_lbl_mode, buf);
-        lv_obj_set_style_bg_color(s_badge_mode, lv_color_hex(0x78350F), 0);
-        lv_obj_set_style_text_color(s_lbl_mode, lv_color_hex(0xFDE68A), 0);
+        ui_set_text(s_lbl_mode, buf);
+        ui_set_bg(s_badge_mode, 0x78350F);
+        ui_set_text_color(s_lbl_mode, 0xFDE68A);
         lv_obj_clear_flag(s_badge_mode, LV_OBJ_FLAG_HIDDEN);
     } else if (night) {
-        lv_label_set_text(s_lbl_mode, "Chế độ Đêm • Tự dịu ánh sáng");
-        lv_obj_set_style_bg_color(s_badge_mode, lv_color_hex(0x1E293B), 0);
-        lv_obj_set_style_text_color(s_lbl_mode, lv_color_hex(0x94A3B8), 0);
+        ui_set_text(s_lbl_mode, "Chế độ Đêm • Tự dịu ánh sáng");
+        ui_set_bg(s_badge_mode, 0x1E293B);
+        ui_set_text_color(s_lbl_mode, 0x94A3B8);
         lv_obj_clear_flag(s_badge_mode, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(s_badge_mode, LV_OBJ_FLAG_HIDDEN);
@@ -154,6 +160,10 @@ void on_batt_pill_click(lv_event_t* e) {
 
 void clock_tick_cb(lv_timer_t* /*t*/) {
     if (!s_root || lv_scr_act() != s_root) return;
+    if (const lv_img_dsc_t* pic = screen_eyes_stage_backdrop(); pic && lv_img_get_src(s_stage) != pic) {
+        lv_img_set_src(s_stage, pic);
+    }
+
     ++s_tick_cnt;
 
     // Gentle mini-eye blink every ~5s
@@ -181,7 +191,8 @@ void clock_tick_cb(lv_timer_t* /*t*/) {
 lv_obj_t* make_status_pill(lv_obj_t* parent, int x, int w, const char* txt,
                            lv_event_cb_t cb, lv_obj_t** out_lbl) {
     lv_obj_t* pill = lv_btn_create(parent);
-    lv_obj_set_pos(pill, x, 412);
+    lv_obj_set_pos(pill, x, 414);
+    lv_obj_set_ext_click_area(pill, 6);
     lv_obj_set_size(pill, w, 40);
     lv_obj_set_style_bg_color(pill, lv_color_hex(0x1E293B), 0);
     lv_obj_set_style_border_width(pill, 1, 0);
@@ -217,6 +228,10 @@ lv_obj_t* screen_clock_create(void) {
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_root, on_root_event, LV_EVENT_ALL, nullptr);
 
+    s_stage = lv_img_create(s_root);
+    lv_obj_set_pos(s_stage, 0, 0);
+    lv_obj_clear_flag(s_stage, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
     // Ambient 3px edge strips
     s_edge.create(s_root);
 
@@ -239,25 +254,20 @@ lv_obj_t* screen_clock_create(void) {
     // Large HH:MM Clock
     s_lbl_time = lv_label_create(s_root);
     lv_label_set_text(s_lbl_time, "--:--");
-#if defined(LV_FONT_MONTSERRAT_48) && LV_FONT_MONTSERRAT_48
-    lv_obj_set_style_text_font(s_lbl_time, &lv_font_montserrat_48, 0);
-#elif defined(LV_FONT_MONTSERRAT_28) && LV_FONT_MONTSERRAT_28
-    lv_obj_set_style_text_font(s_lbl_time, &lv_font_montserrat_28, 0);
-#endif
-    lv_obj_set_style_text_letter_space(s_lbl_time, 4, 0);
+    lv_obj_set_style_text_font(s_lbl_time, &clock_font_112, 0);
     lv_obj_set_style_text_color(s_lbl_time, lv_color_hex(0xF8FAFC), 0);
-    lv_obj_align(s_lbl_time, LV_ALIGN_TOP_MID, 0, 126);
+    lv_obj_align(s_lbl_time, LV_ALIGN_TOP_MID, 0, 104);
 
     // Vietnamese Date / Weekday
     s_lbl_date = lv_label_create(s_root);
     lv_label_set_text(s_lbl_date, "Đang đồng bộ giờ RTC...");
     lv_obj_set_style_text_color(s_lbl_date, lv_color_hex(0x94A3B8), 0);
-    lv_obj_align(s_lbl_date, LV_ALIGN_TOP_MID, 0, 198);
+    lv_obj_align(s_lbl_date, LV_ALIGN_TOP_MID, 0, 208);
 
     // Door Status Pill
     s_badge_door = lv_obj_create(s_root);
     lv_obj_set_size(s_badge_door, 340, 40);
-    lv_obj_align(s_badge_door, LV_ALIGN_TOP_MID, 0, 248);
+    lv_obj_align(s_badge_door, LV_ALIGN_TOP_MID, 0, 250);
     lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0x166534), 0);
     lv_obj_set_style_bg_opa(s_badge_door, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_badge_door, 20, 0);
@@ -295,7 +305,7 @@ lv_obj_t* screen_clock_create(void) {
     // Subtle gesture hint
     lv_obj_t* hint = lv_label_create(s_root);
     lv_label_set_text(hint, "Vuốt ngang: Mắt AI • Cửa Lab  |  Vuốt lên: Nhanh");
-    lv_obj_set_style_text_color(hint, lv_color_hex(0x475569), 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(0x8FA99A), 0);
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 376);
 
     // Bottom 4 Compact Status Pills (x=12..468: 4 x 108 + 3 x 8 = 456)
@@ -303,6 +313,8 @@ lv_obj_t* screen_clock_create(void) {
     s_pill_nuc  = make_status_pill(s_root, 128, 108, "NUC", on_nuc_pill_click, &s_lbl_nuc);
     s_pill_ai   = make_status_pill(s_root, 244, 108, "AI", on_ai_pill_click, &s_lbl_ai);
     s_pill_batt = make_status_pill(s_root, 360, 108, "Pin --%", on_batt_pill_click, &s_lbl_batt);
+
+    ui_make_page_dots(s_root, 1, 0x34D399, 0x64748B);
 
     refresh_clock_from_rtc();
     s_tick_timer = lv_timer_create(clock_tick_cb, 200, nullptr);
@@ -318,59 +330,45 @@ void screen_clock_update_status(const DoorStatus* status, const BatteryStatus* b
         char dbuf[64];
         if (status->lockdown) {
             std::snprintf(dbuf, sizeof(dbuf), LV_SYMBOL_CLOSE " Lockdown • Đang khóa");
-            lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0x7F1D1D), 0);
-            lv_obj_set_style_border_color(s_badge_door, lv_color_hex(0xEF4444), 0);
-            lv_obj_set_style_text_color(s_lbl_door, lv_color_hex(0xFEE2E2), 0);
+            ui_set_bg(s_badge_door, 0x7F1D1D);
+            ui_set_border(s_badge_door, 0xEF4444);
+            ui_set_text_color(s_lbl_door, 0xFEE2E2);
         } else if (status->latched_open) {
             std::snprintf(dbuf, sizeof(dbuf), LV_SYMBOL_OK " Cửa đang giữ mở");
-            lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0x14532D), 0);
-            lv_obj_set_style_border_color(s_badge_door, lv_color_hex(0x22C55E), 0);
-            lv_obj_set_style_text_color(s_lbl_door, lv_color_hex(0xDCFCE7), 0);
+            ui_set_bg(s_badge_door, 0x14532D);
+            ui_set_border(s_badge_door, 0x22C55E);
+            ui_set_text_color(s_lbl_door, 0xDCFCE7);
         } else if (status->allowed_now && status->today.enabled) {
             std::snprintf(dbuf, sizeof(dbuf), "Lab đang mở • đến %02u:%02u",
                           static_cast<unsigned>(status->today.close_hhmm / 100),
                           static_cast<unsigned>(status->today.close_hhmm % 100));
-            lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0x14532D), 0);
-            lv_obj_set_style_border_color(s_badge_door, lv_color_hex(0x22C55E), 0);
-            lv_obj_set_style_text_color(s_lbl_door, lv_color_hex(0xDCFCE7), 0);
+            ui_set_bg(s_badge_door, 0x14532D);
+            ui_set_border(s_badge_door, 0x22C55E);
+            ui_set_text_color(s_lbl_door, 0xDCFCE7);
         } else {
             std::snprintf(dbuf, sizeof(dbuf), "Đang đóng cửa");
-            lv_obj_set_style_bg_color(s_badge_door, lv_color_hex(0x1E293B), 0);
-            lv_obj_set_style_border_color(s_badge_door, lv_color_hex(0x475569), 0);
-            lv_obj_set_style_text_color(s_lbl_door, lv_color_hex(0xCBD5E1), 0);
+            ui_set_bg(s_badge_door, 0x1E293B);
+            ui_set_border(s_badge_door, 0x475569);
+            ui_set_text_color(s_lbl_door, 0xCBD5E1);
         }
-        lv_label_set_text(s_lbl_door, dbuf);
+        ui_set_text(s_lbl_door, dbuf);
 
         // Wi-Fi pill
-        lv_label_set_text(s_lbl_wifi, status->sta_connected ? LV_SYMBOL_WIFI " STA" : LV_SYMBOL_WIFI " AP");
-        lv_obj_set_style_border_color(s_pill_wifi,
-                                      lv_color_hex(status->sta_connected ? 0x22C55E : 0xF59E0B), 0);
-        lv_obj_set_style_text_color(s_lbl_wifi,
-                                    lv_color_hex(status->sta_connected ? 0x86EFAC : 0xFDE68A), 0);
+        ui_set_text(s_lbl_wifi, status->sta_connected ? LV_SYMBOL_WIFI " Wi-Fi" : LV_SYMBOL_WIFI " AP");
+        ui_set_border(s_pill_wifi, status->sta_connected ? 0x22C55E : 0xF59E0B);
+        ui_set_text_color(s_lbl_wifi, status->sta_connected ? 0x86EFAC : 0xFDE68A);
 
         // NUC pill
         const bool nuc_ok = status->hub_online;
-        lv_label_set_text(s_lbl_nuc, nuc_ok ? "NUC OK" : "NUC --");
-        lv_obj_set_style_border_color(s_pill_nuc, lv_color_hex(nuc_ok ? 0x22C55E : 0x64748B), 0);
-        lv_obj_set_style_text_color(s_lbl_nuc, lv_color_hex(nuc_ok ? 0x86EFAC : 0x94A3B8), 0);
+        ui_set_text(s_lbl_nuc, nuc_ok ? LV_SYMBOL_OK " NUC" : LV_SYMBOL_CLOSE " NUC");
+        ui_set_border(s_pill_nuc, nuc_ok ? 0x22C55E : 0x64748B);
+        ui_set_text_color(s_lbl_nuc, nuc_ok ? 0x86EFAC : 0x94A3B8);
 
         // AI pill
-        XiaozhiDeviceInfo info = {};
-        xiaozhi_get_device_info(&info);
-        const bool act_pending = !info.connected && info.activation_code[0] != '\0';
-        if (status->xiaozhi_connected) {
-            lv_label_set_text(s_lbl_ai, LV_SYMBOL_AUDIO " AI");
-            lv_obj_set_style_border_color(s_pill_ai, lv_color_hex(0x38BDF8), 0);
-            lv_obj_set_style_text_color(s_lbl_ai, lv_color_hex(0x7DD3FC), 0);
-        } else if (act_pending) {
-            lv_label_set_text(s_lbl_ai, "AI Mã");
-            lv_obj_set_style_border_color(s_pill_ai, lv_color_hex(0xF59E0B), 0);
-            lv_obj_set_style_text_color(s_lbl_ai, lv_color_hex(0xFDE68A), 0);
-        } else {
-            lv_label_set_text(s_lbl_ai, "AI --");
-            lv_obj_set_style_border_color(s_pill_ai, lv_color_hex(0x475569), 0);
-            lv_obj_set_style_text_color(s_lbl_ai, lv_color_hex(0x94A3B8), 0);
-        }
+        const AiPillLook ai = ui_lcd_ai_pill_look();
+        ui_set_text(s_lbl_ai, ai.text);
+        ui_set_border(s_pill_ai, ai.border);
+        ui_set_text_color(s_lbl_ai, ai.color);
     }
 
     if (batt && s_lbl_batt && s_pill_batt) {
@@ -378,9 +376,9 @@ void screen_clock_update_status(const DoorStatus* status, const BatteryStatus* b
         std::snprintf(bbuf, sizeof(bbuf), "%s %u%%",
                       batt->charging ? LV_SYMBOL_CHARGE : LV_SYMBOL_BATTERY_FULL,
                       static_cast<unsigned>(batt->percent));
-        lv_label_set_text(s_lbl_batt, bbuf);
+        ui_set_text(s_lbl_batt, bbuf);
         uint32_t col = (batt->percent <= 20) ? 0xEF4444 : (batt->percent <= 45 ? 0xF59E0B : 0x22C55E);
-        lv_obj_set_style_border_color(s_pill_batt, lv_color_hex(col), 0);
+        ui_set_border(s_pill_batt, col);
     }
 }
 

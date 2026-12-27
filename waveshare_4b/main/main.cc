@@ -11,6 +11,7 @@
 #include "net_portal/web_server.h"
 #include "net_portal/wifi_dual_manager.h"
 #include "nvs_flash.h"
+#include "iot/now_hub.h"
 #include "ui_lcd_bridge.h"
 #include "xiaozhi_bridge.h"
 
@@ -84,6 +85,11 @@ extern "C" void app_main(void) {
     door_get_wifi_config(&wifi_cfg);
     if (wifi_dual_init(&wifi_cfg) == ESP_OK && wifi_dual_is_sta_connected()) {
         wifi_dual_sync_sntp_now();
+    }
+
+    // ESP-NOW hub for the lab's IoT devices; the panel works without it
+    if (esp_err_t now_err = now_hub_init(); now_err != ESP_OK) {
+        ESP_LOGE(TAG, "ESP-NOW hub failed: %s", esp_err_to_name(now_err));
     }
 
     // 8) Start Captive DNS & Web Portal/Admin Server

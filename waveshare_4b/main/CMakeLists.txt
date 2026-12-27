@@ -23,6 +23,10 @@ file(GLOB_RECURSE XIAOZHI_SRCS
     "xiaozhi/*.c"
 )
 
+file(GLOB_RECURSE IOT_SRCS
+    "iot/*.cc"
+)
+
 set(UI_SRCS
     "ui_lcd/ui_lcd.cc"
     "ui_lcd/screen_eyes.cc"
@@ -31,6 +35,7 @@ set(UI_SRCS
     "ui_lcd/screen_quick_drawer.cc"
     "ui_lcd/screen_door_alert.cc"
     "ui_lcd/screen_qr.cc"
+    "ui_lcd/clock_font_112.c"
 )
 
 file(GLOB ASSET_SRCS
@@ -43,6 +48,7 @@ set(ALL_APP_SRCS
     ${DOOR_SRCS}
     ${NET_SRCS}
     ${XIAOZHI_SRCS}
+    ${IOT_SRCS}
     ${UI_SRCS}
     ${ASSET_SRCS}
 )
@@ -54,6 +60,7 @@ idf_component_register(
         "include"
         "include/contracts"
         "../../assets"
+        "../../shared"
     REQUIRES
         driver
         esp_driver_ledc

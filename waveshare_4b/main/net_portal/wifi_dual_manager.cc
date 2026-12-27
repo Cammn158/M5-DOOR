@@ -15,13 +15,14 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "lab_now.h"
 #include "lwip/ip4_addr.h"
 
 namespace {
 
 constexpr const char* TAG = "wifi_dual";
 constexpr uint8_t AP_MAX_CONN = 4;
-constexpr uint8_t AP_CHANNEL = 6;
+constexpr uint8_t AP_CHANNEL = LAB_NOW_CHANNEL;  // ESP-NOW devices stay reachable without the router
 constexpr int STA_FALLBACK_RETRIES = 3;
 // 18.0 dBm (72 * 0.25 dBm): improves 2.4 GHz uplink margin while staying below 20 dBm USB peak droop
 constexpr int8_t STA_MAX_TX_POWER_QDBM = 72;

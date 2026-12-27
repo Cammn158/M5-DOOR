@@ -233,7 +233,7 @@ esp_err_t handle_get_status(httpd_req_t* req) {
     cJSON_AddBoolToObject(root, "sta_connected", sta_conn);
     cJSON_AddStringToObject(root, "sta_ip", (st.sta_ip[0] != '\0') ? st.sta_ip : sta_ip);
     cJSON_AddStringToObject(root, "ap_ip", (st.ap_ip[0] != '\0') ? st.ap_ip : ap_ip);
-    cJSON_AddBoolToObject(root, "xiaozhi_connected", xiaozhi_is_connected());
+    cJSON_AddBoolToObject(root, "xiaozhi_connected", xiaozhi_get_link() == XiaozhiLink::Online);
     cJSON_AddNumberToObject(root, "xiaozhi_state", xz_state);
     cJSON_AddBoolToObject(root, "pin_configured", st.pin_configured);
     cJSON_AddBoolToObject(root, "must_change_admin_pass", st.must_change_admin_pass);

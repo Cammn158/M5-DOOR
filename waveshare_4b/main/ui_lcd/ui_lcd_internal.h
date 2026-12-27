@@ -2,10 +2,60 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "door_service.h"
 #include "lvgl.h"
 #include "xiaozhi_bridge.h"
+
+// Setters that skip unchanged values: LVGL redraws the object on every plain set call, and the
+// screens refresh their status every second.
+inline void ui_set_text(lv_obj_t* lbl, const char* txt) {
+    if (lbl && txt && strcmp(lv_label_get_text(lbl), txt) != 0) lv_label_set_text(lbl, txt);
+}
+inline void ui_set_bg(lv_obj_t* obj, uint32_t hex) {
+    const lv_color_t c = lv_color_hex(hex);
+    if (obj && lv_obj_get_style_bg_color(obj, LV_PART_MAIN).full != c.full) lv_obj_set_style_bg_color(obj, c, 0);
+}
+inline void ui_set_border(lv_obj_t* obj, uint32_t hex) {
+    const lv_color_t c = lv_color_hex(hex);
+    if (obj && lv_obj_get_style_border_color(obj, LV_PART_MAIN).full != c.full) lv_obj_set_style_border_color(obj, c, 0);
+}
+inline void ui_set_text_color(lv_obj_t* obj, uint32_t hex) {
+    const lv_color_t c = lv_color_hex(hex);
+    if (obj && lv_obj_get_style_text_color(obj, LV_PART_MAIN).full != c.full) lv_obj_set_style_text_color(obj, c, 0);
+}
+
+// Three dots at the bottom edge: which face is showing (Eyes, Clock, Dashboard).
+inline lv_obj_t* ui_make_page_dots(lv_obj_t* parent, int active, uint32_t on_hex, uint32_t off_hex) {
+    lv_obj_t* box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, 52, 6);
+    lv_obj_set_pos(box, 214, 469);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_coord_t x = 0;
+    for (int i = 0; i < 3; ++i) {
+        const lv_coord_t w = (i == active) ? 20 : 6;
+        lv_obj_t* d = lv_obj_create(box);
+        lv_obj_remove_style_all(d);
+        lv_obj_set_pos(d, x, 0);
+        lv_obj_set_size(d, w, 6);
+        lv_obj_set_style_radius(d, 3, 0);
+        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(d, lv_color_hex(i == active ? on_hex : off_hex), 0);
+        lv_obj_clear_flag(d, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        x += w + 10;
+    }
+    return box;
+}
+
+struct AiPillLook {
+    char text[24];
+    uint32_t border;
+    uint32_t color;
+};
+// Text and colors of the "AI" status pill, from the real state of the connection.
+AiPillLook ui_lcd_ai_pill_look(void);
 
 struct AmbientEdge {
     lv_obj_t* top = nullptr;
@@ -71,6 +121,11 @@ void ui_lcd_nav_prev(void);
 void ui_lcd_open_drawer(void);
 void ui_lcd_trigger_context_qr(void);
 
+// Sends the unlock command; shows an alert and returns false when it could not be sent.
+bool ui_lcd_unlock_from_panel(void);
+// Outside opening hours or in lockdown the unlock button must be held, not tapped.
+bool ui_lcd_unlock_needs_hold(void);
+
 // Idle & state queries (LVGL task)
 bool ui_lcd_is_idle_frozen(void);
 void ui_lcd_note_user_touch(void);
@@ -78,6 +133,9 @@ void ui_lcd_note_manual_brightness(uint8_t percent);
 void ui_lcd_request_save_brightness(uint8_t percent);
 void ui_lcd_request_save_volume(uint8_t percent);
 void ui_lcd_request_toggle_focus_30m(void);
+void ui_lcd_set_hands_free(bool enabled);
+// Current values, including changes made by voice or not yet written to flash.
+void ui_lcd_get_display_audio(uint8_t* out_brightness, uint8_t* out_volume);
 bool ui_lcd_get_focus_state(uint32_t* out_rem_sec);
 bool ui_lcd_is_night_mode(void);
 const DoorStatus* ui_lcd_get_cached_status(void);
