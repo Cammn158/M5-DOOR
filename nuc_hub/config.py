@@ -78,6 +78,7 @@ def default_config() -> dict[str, Any]:
         },
         "face": {
             "auto_unlock": True,
+            "any_face_unlock": True,
             "cooldown_ms": 5000,
             "min_conf": 0.58,
             "cam_rot_deg": 90,
@@ -317,6 +318,7 @@ class HubStore:
     def update_face_policy(
         self,
         auto_unlock: bool | None = None,
+        any_face_unlock: bool | None = None,
         cooldown_ms: int | None = None,
         min_conf: float | None = None,
         cam_rot_deg: int | None = None,
@@ -325,6 +327,8 @@ class HubStore:
             face = self._cfg["face"]
             if auto_unlock is not None:
                 face["auto_unlock"] = bool(auto_unlock)
+            if any_face_unlock is not None:
+                face["any_face_unlock"] = bool(any_face_unlock)
             if cooldown_ms is not None:
                 face["cooldown_ms"] = max(500, min(60000, int(cooldown_ms)))
             if min_conf is not None:
@@ -347,6 +351,7 @@ class HubStore:
                 "cmd": "set_policy",
                 "lockdown": bool(cfg["lockdown"]),
                 "auto_unlock": bool(cfg["face"]["auto_unlock"]),
+                "any_face_unlock": bool(cfg["face"].get("any_face_unlock", True)),
                 "pulse_ms": int(cfg["relay"]["pulse_ms"]),
                 "relay_gpio": int(cfg["relay"]["gpio"]),
                 "relay_active": int(cfg["relay"]["active_level"]),

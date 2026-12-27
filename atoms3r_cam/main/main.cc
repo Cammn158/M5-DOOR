@@ -547,7 +547,7 @@ std::string FormatStatusEvent(AppContext& ctx) {
       "\"audio_ok\":%s,\"mic_on\":%s,\"vol\":%d,"
       "\"iram_kb\":%u,\"min_iram_kb\":%u,\"psram_kb\":%u,"
       "\"relay_gpio\":%d,\"relay_active\":%u,\"pulse_ms\":%lu,\"relay_on\":%s,"
-      "\"auto_unlock\":%s,\"lockdown\":%s,\"cooldown_ms\":%lu,\"min_conf\":%.2f,"
+      "\"auto_unlock\":%s,\"any_face_unlock\":%s,\"lockdown\":%s,\"cooldown_ms\":%lu,\"min_conf\":%.2f,"
       "\"tz_min\":%d,\"time_synced\":%s,\"allowed_now\":%s,\"reason\":\"%s\","
       "\"rtc_iso\":\"%s\",\"rot_deg\":%d}\n",
       kFirmwareVersion,
@@ -565,6 +565,7 @@ std::string FormatStatusEvent(AppContext& ctx) {
       static_cast<unsigned long>(pol.relay_pulse_ms),
       ctx.relay.IsActive() ? "true" : "false",
       pol.auto_unlock ? "true" : "false",
+      pol.any_face_unlock ? "true" : "false",
       pol.lockdown ? "true" : "false",
       static_cast<unsigned long>(pol.cooldown_ms),
       static_cast<double>(pol.min_conf),
@@ -1053,7 +1054,40 @@ extern "C" void app_main(void) {
           }
         }
       } else {
-        ctx.link.SendLine(GroveUartProto::FormatUnknown(match.conf));
+        if (pol.auto_unlock && pol.any_face_unlock) {
+          // Minimum normalized face size (~17% of frame width & height) to avoid
+          // triggering on passersby far down the hallway.
+          constexpr uint8_t kAnyFaceMinBoxSpan = 44;
+          const bool close_enough =
+              box.valid && (box.x1 > box.x0) && (box.y1 > box.y0) &&
+              static_cast<uint8_t>(box.x1 - box.x0) >= kAnyFaceMinBoxSpan &&
+              static_cast<uint8_t>(box.y1 - box.y0) >= kAnyFaceMinBoxSpan;
+          const char* reason = "ok";
+          bool allowed = false;
+          {
+            std::lock_guard<std::mutex> lock(ctx.policy_mutex);
+            allowed = ctx.policy.EvaluateSchedule(
+                CurrentUtcEpochSec(), ctx.time_synced.load(), nullptr, nullptr, &reason);
+          }
+          if (allowed) {
+            if (close_enough) {
+              const int64_t cooldown_us = static_cast<int64_t>(pol.cooldown_ms) * 1000LL;
+              if (ctx.last_face_unlock_us == 0 ||
+                  (now_us - ctx.last_face_unlock_us) >= cooldown_us) {
+                ctx.last_face_unlock_us = now_us;
+                if (ctx.relay.Pulse(pol.relay_pulse_ms) == ESP_OK) {
+                  ctx.audio.PlayChime(AtomChime::UnlockOk);
+                  ctx.link.SendLine(GroveUartProto::FormatDoorUnlock(
+                      "face_any", "Khach", -1, match.conf, pol.relay_pulse_ms));
+                }
+              }
+            }
+          } else {
+            ctx.link.SendLine(GroveUartProto::FormatUnknown(match.conf));
+          }
+        } else {
+          ctx.link.SendLine(GroveUartProto::FormatUnknown(match.conf));
+        }
       }
     }
 

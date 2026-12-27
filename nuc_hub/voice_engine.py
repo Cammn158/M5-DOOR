@@ -260,7 +260,7 @@ class VoiceEngine:
                     self._bridge.send_speaker_pcm(pcm, pace=True)
 
     def _synthesize_cached_pcm(self, text: str) -> bytes | None:
-        key = hashlib.sha256(f"{self._voice}|{text}".encode("utf-8")).hexdigest()[:24]
+        key = hashlib.sha256(f"v2_loud|{self._voice}|{text}".encode("utf-8")).hexdigest()[:24]
         pcm_path = self._cache_dir / f"{key}.pcm"
         if pcm_path.is_file() and pcm_path.stat().st_size > 0:
             return pcm_path.read_bytes()
@@ -293,6 +293,8 @@ class VoiceEngine:
                     "-y",
                     "-i",
                     tmp_mp3,
+                    "-af",
+                    "highpass=f=220,acompressor=threshold=-18dB:ratio=4:attack=5:release=60,volume=+6dB,alimiter=limit=0.95",
                     "-ac",
                     "1",
                     "-ar",

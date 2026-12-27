@@ -39,6 +39,11 @@ def _on_atom_event(evt: dict[str, Any]) -> None:
             store.append_log(actor, "face", "unlock_ok", detail)
             store.record_event("face_unlock", actor, detail)
             voice.greet_member(actor)
+        elif src == "face_any":
+            detail = f"Phát hiện khuôn mặt trong giờ lab — Relay {pms}ms"
+            store.append_log("Khách (Giờ lab)", "face_any", "unlock_ok", detail)
+            store.record_event("face_unlock", "Khách (Giờ lab)", detail)
+            voice.announce_remote_unlock()
     elif kind == "door_denied":
         actor = str(evt.get("actor", "face"))
         reason = str(evt.get("reason", "denied"))
@@ -244,6 +249,7 @@ class RelayUpdateRequest(BaseModel):
 
 class FacePolicyRequest(BaseModel):
     auto_unlock: bool | None = None
+    any_face_unlock: bool | None = None
     cooldown_ms: int | None = None
     min_conf: float | None = None
     cam_rot_deg: int | None = None
@@ -365,7 +371,13 @@ def api_admin_relay(body: RelayUpdateRequest, door_hub_sid: str | None = Cookie(
 def api_admin_face_policy(body: FacePolicyRequest, door_hub_sid: str | None = Cookie(default=None)):
     _require_admin(door_hub_sid)
     try:
-        store.update_face_policy(body.auto_unlock, body.cooldown_ms, body.min_conf, body.cam_rot_deg)
+        store.update_face_policy(
+            body.auto_unlock,
+            body.any_face_unlock,
+            body.cooldown_ms,
+            body.min_conf,
+            body.cam_rot_deg,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if body.cam_rot_deg is not None:

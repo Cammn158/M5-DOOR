@@ -54,8 +54,24 @@ size_t            s_ring_cnt = 0;
 bool              s_prebuf = true;
 
 std::atomic<bool> s_available{false};
-std::atomic<int>  s_volume{85};
+std::atomic<int>  s_volume{100};
 std::atomic<bool> s_spk_busy{false};
+
+// Custom ES8311 volume curve: pushes hardware DAC gain up to +14dB (plus ~3.6dB hw_gain offset)
+// instead of esp_codec_dev's default 0dB ceiling at 100%, unlocking full output on Atomic Echo Base.
+esp_codec_dev_vol_map_t s_loud_vol_map[] = {
+    {0,   -95.5f},
+    {20,  -30.0f},
+    {40,  -16.0f},
+    {60,   -6.0f},
+    {80,   +4.0f},
+    {90,   +9.0f},
+    {100, +14.0f},
+};
+esp_codec_dev_vol_curve_t s_loud_vol_curve = {
+    .vol_map = s_loud_vol_map,
+    .count   = static_cast<int>(sizeof(s_loud_vol_map) / sizeof(s_loud_vol_map[0])),
+};
 std::atomic<bool> s_flush_req{false};
 std::atomic<bool> s_mic_streaming{false};
 std::atomic<bool> s_voice_trig_enabled{true};
@@ -215,6 +231,7 @@ bool EchoAudio::Init(MicFrameCallback mic_cb, VoiceTriggerCallback voice_trigger
   if (!s_codec_dev || esp_codec_dev_open(s_codec_dev, &fs) != ESP_CODEC_DEV_OK) {
     return false;
   }
+  esp_codec_dev_set_vol_curve(s_codec_dev, &s_loud_vol_curve);
   esp_codec_dev_set_out_vol(s_codec_dev, s_volume.load());
   esp_codec_dev_set_in_gain(s_codec_dev, 24.0f);
 
@@ -321,7 +338,7 @@ void EchoAudio::PlayToneDirect(uint16_t freq_hz, uint32_t duration_ms, float amp
       float env = 1.0f;
       if (att > 0 && pos < att) env = static_cast<float>(pos) / static_cast<float>(att);
       else if (rel > 0 && pos >= total - rel) env = static_cast<float>(total - pos) / static_cast<float>(rel);
-      float s = (freq_hz == 0) ? 0.0f : std::sinf(phase) * amp * env * 26000.0f;
+      float s = (freq_hz == 0) ? 0.0f : std::sinf(phase) * amp * env * 31000.0f;
       buf[i] = static_cast<int16_t>(std::clamp(s, -32768.0f, 32767.0f));
       phase += step;
       if (phase >= 2.0f * kPi) phase -= 2.0f * kPi;
@@ -335,29 +352,29 @@ void EchoAudio::ExecuteChime(AtomChime kind) {
   s_spk_busy.store(true);
   switch (kind) {
     case AtomChime::UnlockOk:
-      PlayToneDirect(523, 70, 0.55f);
-      PlayToneDirect(659, 70, 0.55f);
-      PlayToneDirect(784, 140, 0.60f);
+      PlayToneDirect(784, 70, 0.90f);
+      PlayToneDirect(988, 70, 0.90f);
+      PlayToneDirect(1318, 150, 0.95f);
       break;
     case AtomChime::AccessDenied:
-      PlayToneDirect(311, 110, 0.60f);
+      PlayToneDirect(622, 110, 0.90f);
       PlayToneDirect(0, 35, 0.0f);
-      PlayToneDirect(233, 180, 0.60f);
+      PlayToneDirect(466, 180, 0.92f);
       break;
     case AtomChime::Doorbell:
-      PlayToneDirect(784, 170, 0.65f);
+      PlayToneDirect(1318, 170, 0.95f);
       PlayToneDirect(0, 25, 0.0f);
-      PlayToneDirect(659, 280, 0.60f);
+      PlayToneDirect(1047, 280, 0.92f);
       break;
     case AtomChime::SecurityAlert:
       for (int i = 0; i < 3; ++i) {
-        PlayToneDirect(880, 90, 0.70f);
-        PlayToneDirect(0, 50, 0.0f);
+        PlayToneDirect(1760, 95, 0.95f);
+        PlayToneDirect(0, 45, 0.0f);
       }
       break;
     case AtomChime::ListenBeep:
-      PlayToneDirect(660, 55, 0.45f);
-      PlayToneDirect(990, 75, 0.50f);
+      PlayToneDirect(988, 55, 0.85f);
+      PlayToneDirect(1480, 75, 0.90f);
       break;
   }
   PlayToneDirect(0, 20, 0.0f);

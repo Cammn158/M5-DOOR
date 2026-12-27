@@ -25,6 +25,7 @@ struct AtomDoorPolicy {
   uint8_t         relay_active_level = kDefaultRelayActiveLevel;
   uint32_t        relay_pulse_ms     = kDefaultRelayPulseMs;
   bool            auto_unlock        = true;
+  bool            any_face_unlock    = true;
   bool            lockdown           = false;
   uint32_t        cooldown_ms        = kDefaultFaceCooldownMs;
   float           min_conf           = kDefaultFaceMinConf;

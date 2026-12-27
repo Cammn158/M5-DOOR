@@ -110,7 +110,8 @@
         <h2>Thuật toán nhận diện khuôn mặt trên AtomS3R-Cam</h2>
         <form id="face-pol-form" class="grid">
           <div style="grid-column:1/-1">
-            <label class="chk"><input id="f-auto" type="checkbox"> <strong>Tự động kích Relay 3s khi nhận diện đúng thành viên trong lịch</strong></label>
+            <label class="chk"><input id="f-auto" type="checkbox"> <strong>Tự động kích Relay 3s khi nhận diện khuôn mặt trong lịch</strong></label>
+            <label class="chk" style="margin-top:6px"><input id="f-any" type="checkbox"> <strong>Trong giờ lab: chỉ cần có mặt người (gần camera) là tự mở, không cần đăng ký trước</strong></label>
           </div>
           <div>
             <label>Ngưỡng nhận diện (0.30 – 0.99)</label>
@@ -150,7 +151,7 @@
         <div class="row" style="margin-bottom:8px;gap:8px">
           <input id="say-text" type="text" maxlength="160" placeholder="Nhập câu muốn phát ra loa ngoài cửa..." style="flex:1">
           <button id="say-btn" type="button">Phát ra cửa</button>
-          <input id="atom-vol" type="number" min="0" max="100" value="85" style="width:74px" title="Âm lượng loa Atom">
+          <input id="atom-vol" type="number" min="0" max="100" value="100" style="width:74px" title="Âm lượng loa Atom">
           <button id="vol-btn" type="button" class="btn-sec">Âm lượng</button>
         </div>
         <div id="audio-msg" class="msg"></div>

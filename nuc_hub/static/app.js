@@ -199,9 +199,13 @@
     }
     if (d.face) {
       $("f-auto").checked = !!d.face.auto_unlock;
+      if ($("f-any")) $("f-any").checked = d.face.any_face_unlock !== false;
       $("f-conf").value = String(d.face.min_conf);
       $("f-cool").value = String(d.face.cooldown_ms);
       $("f-rot").value = String(d.face.cam_rot_deg);
+    }
+    if (d.atom && typeof d.atom.vol === "number" && $("atom-vol")) {
+      $("atom-vol").value = String(d.atom.vol);
     }
     $("dev-tok").value = d.device_token || "";
     loadFaces();
@@ -294,6 +298,7 @@
       method: "POST",
       body: JSON.stringify({
         auto_unlock: $("f-auto").checked,
+        any_face_unlock: $("f-any") ? $("f-any").checked : true,
         min_conf: Number($("f-conf").value),
         cooldown_ms: Number($("f-cool").value),
         cam_rot_deg: Number($("f-rot").value),

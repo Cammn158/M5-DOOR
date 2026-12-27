@@ -16,7 +16,7 @@ namespace {
 constexpr const char* kNvsNs      = "atom_door";
 constexpr const char* kNvsKey     = "pol_v1";
 constexpr uint32_t    kPolicyMagic   = 0x41544D50U;  // "ATMP"
-constexpr uint32_t    kPolicyVersion = 1;
+constexpr uint32_t    kPolicyVersion = 2;
 
 struct PersistedPolicy {
   uint32_t       magic;
@@ -230,6 +230,7 @@ void DoorPolicyManager::SetDefaultPolicy(AtomDoorPolicy& out) {
   out.relay_active_level = kDefaultRelayActiveLevel;
   out.relay_pulse_ms     = kDefaultRelayPulseMs;
   out.auto_unlock        = true;
+  out.any_face_unlock    = true;
   out.lockdown           = false;
   out.cooldown_ms        = kDefaultFaceCooldownMs;
   out.min_conf           = kDefaultFaceMinConf;
@@ -372,6 +373,8 @@ bool DoorPolicyManager::ApplyPolicyJson(const std::string& json_line, std::strin
       if (!ParseBool(json_line, pos, next.lockdown)) { out_err = "invalid_lockdown"; return false; }
     } else if (key == "auto_unlock") {
       if (!ParseBool(json_line, pos, next.auto_unlock)) { out_err = "invalid_auto_unlock"; return false; }
+    } else if (key == "any_face_unlock") {
+      if (!ParseBool(json_line, pos, next.any_face_unlock)) { out_err = "invalid_any_face_unlock"; return false; }
     } else if (key == "pulse_ms") {
       double v = 0;
       if (!ParseNumber(json_line, pos, v) || v < 0) { out_err = "invalid_pulse_ms"; return false; }
