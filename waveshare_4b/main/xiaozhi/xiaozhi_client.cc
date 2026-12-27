@@ -710,19 +710,29 @@ void handle_ws_text_message(const char* json_str) {
     } else if (std::strcmp(type, "mcp") == 0) {
         const cJSON* payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
         if (cJSON_IsObject(payload)) {
+            const cJSON* m = cJSON_GetObjectItemCaseSensitive(payload, "method");
+            const char* m_str = (cJSON_IsString(m) && m->valuestring) ? m->valuestring : "?";
             char* req_str = cJSON_PrintUnformatted(payload);
             if (req_str) {
-                char* resp_str = static_cast<char*>(malloc(4096));
+                constexpr size_t MCP_RESP_CAP = 8192;
+                char* resp_str = static_cast<char*>(heap_caps_malloc(MCP_RESP_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                if (!resp_str) resp_str = static_cast<char*>(malloc(MCP_RESP_CAP));
                 if (resp_str) {
-                    if (lab_mcp_handle_rpc(req_str, resp_str, 4096)) {
+                    if (lab_mcp_handle_rpc(req_str, resp_str, MCP_RESP_CAP)) {
+                        const size_t rlen = std::strlen(resp_str);
                         cJSON* resp_payload = cJSON_Parse(resp_str);
                         if (resp_payload) {
                             cJSON* env = cJSON_CreateObject();
                             if (g_ctx.session_id[0]) cJSON_AddStringToObject(env, "session_id", g_ctx.session_id);
                             cJSON_AddStringToObject(env, "type", "mcp");
                             cJSON_AddItemToObject(env, "payload", resp_payload);
-                            send_ws_json(env);
+                            int sent = send_ws_json(env);
                             cJSON_Delete(env);
+                            ESP_LOGI(TAG, "MCP %s -> resp=%uB, ws_sent=%d",
+                                     m_str, static_cast<unsigned>(rlen), sent);
+                        } else {
+                            ESP_LOGE(TAG, "MCP %s -> JSON parse failed (resp=%uB)",
+                                     m_str, static_cast<unsigned>(rlen));
                         }
                     }
                     free(resp_str);
@@ -1337,7 +1347,7 @@ bool open_audio_channel(bool allow_ota_refresh, bool silent_prewarm) {
     esp_websocket_client_config_t cfg = {};
     cfg.uri = target_ws;
     cfg.headers = g_ctx.ws_headers;
-    cfg.buffer_size = 4096;
+    cfg.buffer_size = 8192;
     cfg.task_stack = 16384;
     cfg.task_core_id_set = true;
     cfg.task_core_id = 0;

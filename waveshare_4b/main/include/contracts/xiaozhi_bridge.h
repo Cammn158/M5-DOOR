@@ -35,12 +35,33 @@ enum class XiaozhiEmotion {
     Cool,
 };
 
+struct XiaozhiPanelState {
+    uint8_t volume;
+    uint8_t brightness;
+    bool focus_active;
+    uint32_t focus_remaining_sec;
+    bool night_mode_active;
+    uint8_t battery_percent;
+    bool usb_powered;
+    uint8_t eyes_style;
+    bool latch_mode;
+    bool latched_open;
+};
+
 struct XiaozhiReadOnlyCallbacks {
     DoorStatus (*get_status)(void);
     void (*get_week_schedule)(DaySchedule out_days[7], bool* out_lockdown);
     esp_err_t (*ring_doorbell)(const char* message);
     esp_err_t (*unlock_door)(const char* actor);
     esp_err_t (*lock_door)(const char* actor);
+    esp_err_t (*set_door_latch)(bool enabled);
+    void (*get_panel_state)(XiaozhiPanelState* out);
+    esp_err_t (*set_audio_display)(int volume, int brightness);
+    esp_err_t (*adjust_audio_display)(int volume_delta, int brightness_delta, uint8_t* out_vol, uint8_t* out_bright);
+    esp_err_t (*switch_screen)(const char* screen_name);
+    esp_err_t (*set_focus_mode)(bool enabled, uint32_t duration_sec);
+    esp_err_t (*set_eyes_expression)(XiaozhiEmotion emotion, int style, uint32_t duration_ms);
+    size_t (*get_recent_logs)(AccessLogEntry* out_entries, size_t max_entries);
     void (*on_state_change)(XiaozhiState state, const char* subtitle);
     void (*on_emotion_change)(XiaozhiEmotion emotion);
     void (*on_tool_activity)(const char* tool_name, bool active);

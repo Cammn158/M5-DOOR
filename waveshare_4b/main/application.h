@@ -30,7 +30,10 @@ public:
     void NotifyManualBrightness(uint8_t percent);
     void RequestSaveBrightness(uint8_t percent);
     void RequestSaveVolume(uint8_t percent);
+    void RequestSaveLatchMode(bool enabled);
+    void RequestSaveEyesStyle(uint8_t style);
     void ToggleFocusMode(uint32_t duration_sec = 1800);
+    void SetFocusMode(bool enabled, uint32_t duration_sec = 1800);
     bool IsFocusModeActive() const;
     uint32_t GetFocusRemainingSec() const;
     void SetAutoNightModeEnabled(bool enabled);
@@ -55,6 +58,8 @@ private:
     int64_t night_wake_until_ms_ = 0;
     int pending_save_brightness_ = -1;
     int pending_save_volume_ = -1;
+    int pending_save_latch_ = -1;
+    int pending_save_eyes_style_ = -1;
     bool initialized_ = false;
     bool tasks_started_ = false;
 };

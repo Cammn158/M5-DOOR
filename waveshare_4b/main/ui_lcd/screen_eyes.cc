@@ -231,6 +231,7 @@ char s_last_stt_text[128] = {};
 char s_tool_label[72] = {};
 bool s_tool_active = false;
 int64_t s_tool_hold_until_ms = 0;
+int64_t s_explicit_emotion_until_ms = 0;
 float s_live_mic_level = 0.0f;
 bool s_live_vad_speech = false;
 float s_smooth_speak_amp = 0.0f;
@@ -411,11 +412,19 @@ bool is_ai_active_state(XiaozhiState st) {
 
 const char* format_mcp_tool_label(const char* tool_name) {
     if (!tool_name || !tool_name[0]) return LV_SYMBOL_SETTINGS " Đang xử lý lệnh...";
+    if (std::strcmp(tool_name, "lab.get_weather") == 0) return LV_SYMBOL_REFRESH " Đang xem thời tiết Bách khoa Q10...";
     if (std::strcmp(tool_name, "lab.unlock_door") == 0) return LV_SYMBOL_OK " Đang mở khóa cửa Lab...";
     if (std::strcmp(tool_name, "lab.lock_door") == 0) return LV_SYMBOL_WARNING " Đang khóa cửa Lab...";
+    if (std::strcmp(tool_name, "lab.set_door_latch") == 0) return LV_SYMBOL_OK " Đang chỉnh chế độ chốt mở cửa...";
     if (std::strcmp(tool_name, "lab.get_door_schedule") == 0) return LV_SYMBOL_LIST " Đang kiểm tra lịch mở cửa...";
     if (std::strcmp(tool_name, "lab.get_system_status") == 0) return LV_SYMBOL_SETTINGS " Đang kiểm tra trạng thái Lab...";
+    if (std::strcmp(tool_name, "lab.get_recent_logs") == 0) return LV_SYMBOL_LIST " Đang xem nhật ký ra vào...";
     if (std::strcmp(tool_name, "lab.ring_doorbell") == 0) return LV_SYMBOL_BELL " Đang bấm chuông gọi trong Lab...";
+    if (std::strcmp(tool_name, "panel.set_audio_display") == 0 ||
+        std::strcmp(tool_name, "panel.adjust_audio_display") == 0) return LV_SYMBOL_VOLUME_MAX " Đang chỉnh loa / độ sáng...";
+    if (std::strcmp(tool_name, "panel.switch_screen") == 0) return LV_SYMBOL_EYE_OPEN " Đang chuyển màn hình...";
+    if (std::strcmp(tool_name, "panel.set_focus_mode") == 0) return LV_SYMBOL_MUTE " Đang chỉnh chế độ Tập trung...";
+    if (std::strcmp(tool_name, "panel.set_eyes_expression") == 0) return LV_SYMBOL_EYE_OPEN " Đang đổi biểu cảm mắt...";
     return LV_SYMBOL_SETTINGS " Đang chạy công cụ Lab...";
 }
 
@@ -3176,6 +3185,10 @@ void screen_eyes_set_tool_activity(const char* tool_name, bool active) {
 }
 
 void screen_eyes_set_emotion(XiaozhiEmotion emotion) {
+    if (s_explicit_emotion_until_ms > 0 && now_ms() < s_explicit_emotion_until_ms) {
+        return;
+    }
+    s_explicit_emotion_until_ms = 0;
     s_emotion = emotion;
     s_amb_sleep_active = false;
     s_emotion_src = (emotion == XiaozhiEmotion::Neutral) ? EmotionSource::None : EmotionSource::HardOverride;
@@ -3188,10 +3201,12 @@ void screen_eyes_test_emotion(XiaozhiEmotion emotion, uint32_t duration_ms) {
     if (emotion == XiaozhiEmotion::Neutral) {
         s_emotion_src = EmotionSource::None;
         s_emotion_until_ms = 0;
+        s_explicit_emotion_until_ms = 0;
     } else {
         s_emotion_src = EmotionSource::HardOverride;
         uint32_t dur = std::clamp<uint32_t>(duration_ms, 500U, 30000U);
         s_emotion_until_ms = now_ms() + static_cast<int64_t>(dur);
+        s_explicit_emotion_until_ms = s_emotion_until_ms;
     }
 }
 

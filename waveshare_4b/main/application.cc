@@ -1,6 +1,7 @@
 #include "application.h"
 
 #include <algorithm>
+#include <cstring>
 #include <ctime>
 
 #include "board_hal.h"
@@ -49,6 +50,128 @@ esp_err_t cb_unlock_door(const char* actor) {
 }
 esp_err_t cb_lock_door(const char* actor) {
     return door_desk_lock_async((actor && actor[0] != '\0') ? actor : "Xiaozhi AI");
+}
+
+// Flash-safe: defer NVS write to app_status (internal SRAM stack)
+esp_err_t cb_set_door_latch(bool enabled) {
+    Application::GetInstance().RequestSaveLatchMode(enabled);
+    return ESP_OK;
+}
+
+void cb_get_panel_state(XiaozhiPanelState* out) {
+    if (!out) return;
+    std::memset(out, 0, sizeof(*out));
+    uint8_t bright = 90, vol = 80;
+    door_get_display_audio(&bright, &vol);
+    out->brightness = bright;
+    out->volume = vol;
+    auto& app = Application::GetInstance();
+    out->focus_active = app.IsFocusModeActive();
+    out->focus_remaining_sec = app.GetFocusRemainingSec();
+    out->night_mode_active = app.IsNightModeActive();
+    BatteryStatus batt = {};
+    if (board_pmic_get_battery(&batt) == ESP_OK) {
+        out->battery_percent = batt.percent;
+        out->usb_powered = batt.usb_powered;
+    } else {
+        out->battery_percent = 100;
+        out->usb_powered = true;
+    }
+    EyesConfig ecfg = {};
+    if (door_get_eyes_config(&ecfg) == ESP_OK) {
+        out->eyes_style = ecfg.style;
+    }
+    out->latch_mode = door_get_latch_mode();
+    out->latched_open = door_is_latched_open();
+}
+
+esp_err_t cb_set_audio_display(int volume, int brightness) {
+    auto& app = Application::GetInstance();
+    if (volume >= 0) {
+        uint8_t v = static_cast<uint8_t>(std::clamp(volume, 0, 100));
+        board_audio_set_volume(v);
+        app.RequestSaveVolume(v);
+    }
+    if (brightness >= 0) {
+        uint8_t b = static_cast<uint8_t>(std::clamp(brightness, 10, 100));
+        board_lcd_set_brightness(b);
+        app.NotifyManualBrightness(b);
+        app.RequestSaveBrightness(b);
+    }
+    return ESP_OK;
+}
+
+esp_err_t cb_adjust_audio_display(int volume_delta, int brightness_delta, uint8_t* out_vol, uint8_t* out_bright) {
+    uint8_t cur_b = 90, cur_v = 80;
+    door_get_display_audio(&cur_b, &cur_v);
+    auto& app = Application::GetInstance();
+    if (volume_delta != 0) {
+        int next_v = std::clamp(static_cast<int>(cur_v) + volume_delta, 0, 100);
+        cur_v = static_cast<uint8_t>(next_v);
+        board_audio_set_volume(cur_v);
+        app.RequestSaveVolume(cur_v);
+    }
+    if (brightness_delta != 0) {
+        int next_b = std::clamp(static_cast<int>(cur_b) + brightness_delta, 10, 100);
+        cur_b = static_cast<uint8_t>(next_b);
+        board_lcd_set_brightness(cur_b);
+        app.NotifyManualBrightness(cur_b);
+        app.RequestSaveBrightness(cur_b);
+    }
+    if (out_vol) *out_vol = cur_v;
+    if (out_bright) *out_bright = cur_b;
+    return ESP_OK;
+}
+
+esp_err_t cb_switch_screen(const char* screen_name) {
+    if (!screen_name || !screen_name[0]) return ESP_ERR_INVALID_ARG;
+    Application::GetInstance().NotifyUserInteraction();
+    if (std::strcmp(screen_name, "eyes") == 0) {
+        ui_lcd_hide_qr();
+        ui_lcd_show_eyes();
+        return ESP_OK;
+    }
+    if (std::strcmp(screen_name, "clock") == 0) {
+        ui_lcd_hide_qr();
+        ui_lcd_show_clock();
+        return ESP_OK;
+    }
+    if (std::strcmp(screen_name, "dashboard") == 0) {
+        ui_lcd_hide_qr();
+        ui_lcd_show_dashboard();
+        return ESP_OK;
+    }
+    if (std::strcmp(screen_name, "qr") == 0) {
+        ui_lcd_open_context_qr();
+        return ESP_OK;
+    }
+    return ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t cb_set_focus_mode(bool enabled, uint32_t duration_sec) {
+    Application::GetInstance().SetFocusMode(enabled, duration_sec);
+    return ESP_OK;
+}
+
+// Flash-safe: apply EyesConfig to LVGL immediately, defer NVS persistence to app_status
+esp_err_t cb_set_eyes_expression(XiaozhiEmotion emotion, int style, uint32_t duration_ms) {
+    auto& app = Application::GetInstance();
+    app.NotifyUserInteraction();
+    if (style >= 0 && style <= 4) {
+        EyesConfig ecfg = {};
+        if (door_get_eyes_config(&ecfg) == ESP_OK) {
+            ecfg.style = static_cast<uint8_t>(style);
+            ui_lcd_set_eyes_config(&ecfg);
+            app.RequestSaveEyesStyle(ecfg.style);
+        }
+    }
+    ui_lcd_hide_qr();
+    ui_lcd_test_emotion(emotion, (duration_ms > 0) ? duration_ms : 8000U);
+    return ESP_OK;
+}
+
+size_t cb_get_recent_logs(AccessLogEntry* out_entries, size_t max_entries) {
+    return door_logs_get_recent(out_entries, max_entries);
 }
 
 void cb_on_state_change(XiaozhiState state, const char* subtitle) {
@@ -128,6 +251,14 @@ esp_err_t Application::Init() {
     cbs.ring_doorbell = cb_ring_doorbell;
     cbs.unlock_door = cb_unlock_door;
     cbs.lock_door = cb_lock_door;
+    cbs.set_door_latch = cb_set_door_latch;
+    cbs.get_panel_state = cb_get_panel_state;
+    cbs.set_audio_display = cb_set_audio_display;
+    cbs.adjust_audio_display = cb_adjust_audio_display;
+    cbs.switch_screen = cb_switch_screen;
+    cbs.set_focus_mode = cb_set_focus_mode;
+    cbs.set_eyes_expression = cb_set_eyes_expression;
+    cbs.get_recent_logs = cb_get_recent_logs;
     cbs.on_state_change = cb_on_state_change;
     cbs.on_emotion_change = cb_on_emotion_change;
     cbs.on_tool_activity = cb_on_tool_activity;
@@ -234,29 +365,47 @@ void Application::RequestSaveVolume(uint8_t percent) {
     }
 }
 
-void Application::ToggleFocusMode(uint32_t duration_sec) {
-    bool next_active = false;
+void Application::RequestSaveLatchMode(bool enabled) {
+    if (s_state_mtx) {
+        xSemaphoreTake(s_state_mtx, portMAX_DELAY);
+        pending_save_latch_ = enabled ? 1 : 0;
+        xSemaphoreGive(s_state_mtx);
+    }
+}
+
+void Application::RequestSaveEyesStyle(uint8_t style) {
+    if (style > 4) return;
+    if (s_state_mtx) {
+        xSemaphoreTake(s_state_mtx, portMAX_DELAY);
+        pending_save_eyes_style_ = style;
+        xSemaphoreGive(s_state_mtx);
+    }
+}
+
+void Application::SetFocusMode(bool enabled, uint32_t duration_sec) {
     uint32_t rem_sec = 0;
     if (s_state_mtx) {
         xSemaphoreTake(s_state_mtx, portMAX_DELAY);
-        if (focus_active_) {
-            focus_active_ = false;
-            focus_until_ms_ = 0;
-            next_active = false;
-            rem_sec = 0;
-        } else {
+        if (enabled) {
             uint32_t dur = (duration_sec > 0) ? duration_sec : 1800U;
             focus_active_ = true;
             focus_until_ms_ = now_ms() + static_cast<int64_t>(dur) * 1000LL;
-            next_active = true;
             rem_sec = dur;
+        } else {
+            focus_active_ = false;
+            focus_until_ms_ = 0;
+            rem_sec = 0;
         }
         xSemaphoreGive(s_state_mtx);
     }
-    xiaozhi_set_focus_mode(next_active);
-    door_set_quiet_mode(next_active);
-    ui_lcd_set_focus_mode(next_active, rem_sec);
-    ESP_LOGI(TAG, "Focus Mode %s (%us)", next_active ? "ON" : "OFF", static_cast<unsigned>(rem_sec));
+    xiaozhi_set_focus_mode(enabled);
+    door_set_quiet_mode(enabled);
+    ui_lcd_set_focus_mode(enabled, rem_sec);
+    ESP_LOGI(TAG, "Focus Mode %s (%us)", enabled ? "ON" : "OFF", static_cast<unsigned>(rem_sec));
+}
+
+void Application::ToggleFocusMode(uint32_t duration_sec) {
+    SetFocusMode(!IsFocusModeActive(), duration_sec);
 }
 
 bool Application::IsFocusModeActive() const {
@@ -427,19 +576,35 @@ void Application::Tick1s() {
         xSemaphoreGive(s_state_mtx);
     }
 
-    // Persist deferred slider changes on app_status (internal SRAM stack, flash-safe)
+    // Persist deferred slider & MCP NVS changes on app_status (internal SRAM stack, flash-safe)
     int save_b = -1;
     int save_v = -1;
+    int save_latch = -1;
+    int save_style = -1;
     if (s_state_mtx) {
         xSemaphoreTake(s_state_mtx, portMAX_DELAY);
         save_b = pending_save_brightness_;
         save_v = pending_save_volume_;
+        save_latch = pending_save_latch_;
+        save_style = pending_save_eyes_style_;
         pending_save_brightness_ = -1;
         pending_save_volume_ = -1;
+        pending_save_latch_ = -1;
+        pending_save_eyes_style_ = -1;
         xSemaphoreGive(s_state_mtx);
     }
     if (save_b >= 0 || save_v >= 0) {
         door_set_display_audio(save_b, save_v);
+    }
+    if (save_latch >= 0) {
+        door_set_latch_mode(save_latch == 1);
+    }
+    if (save_style >= 0 && save_style <= 4) {
+        EyesConfig ecfg = {};
+        if (door_get_eyes_config(&ecfg) == ESP_OK) {
+            ecfg.style = static_cast<uint8_t>(save_style);
+            door_set_eyes_config(&ecfg);
+        }
     }
 
     UpdateNightAndFocus1s();

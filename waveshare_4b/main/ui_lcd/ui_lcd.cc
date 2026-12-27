@@ -85,6 +85,7 @@ bool g_initialized = false;
 bool g_ai_auto_switched = false;
 UiFace g_ai_return_face = UiFace::Eyes;
 int64_t g_ai_return_at_ms = 0;
+int64_t g_ai_focus_suppress_until_ms = 0;
 
 DoorStatus g_cached_status = {};
 bool g_has_cached_status = false;
@@ -182,14 +183,17 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
     if (snap.dirty_show_dash) {
         g_ai_auto_switched = false;
         g_ai_return_at_ms = 0;
+        g_ai_focus_suppress_until_ms = now_ms() + 15000;
         switch_to_face(UiFace::Dashboard, LV_SCR_LOAD_ANIM_FADE_IN, 140);
     } else if (snap.dirty_show_clock) {
         g_ai_auto_switched = false;
         g_ai_return_at_ms = 0;
+        g_ai_focus_suppress_until_ms = now_ms() + 15000;
         switch_to_face(UiFace::Clock, LV_SCR_LOAD_ANIM_FADE_IN, 140);
     } else if (snap.dirty_show_eyes) {
         g_ai_auto_switched = false;
         g_ai_return_at_ms = 0;
+        g_ai_focus_suppress_until_ms = 0;
         switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_FADE_IN, 140);
     }
     if (snap.dirty_status) {
@@ -213,7 +217,8 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
                                   snap.xz_state == XiaozhiState::Listening);
         if (ai_engaging) {
             g_ai_return_at_ms = 0;
-            if (g_cur_face != UiFace::Eyes && !screen_qr_is_open() && !screen_quick_drawer_is_open()) {
+            if (g_cur_face != UiFace::Eyes && !screen_qr_is_open() && !screen_quick_drawer_is_open() &&
+                now_ms() >= g_ai_focus_suppress_until_ms) {
                 g_ai_return_face = g_cur_face;
                 g_ai_auto_switched = true;
                 switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_NONE, 0);
