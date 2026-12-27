@@ -1,6 +1,7 @@
 #include "board_hal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include "axp2101_pmic.h"
@@ -9,6 +10,7 @@
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/ledc.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_io_expander_tca9554.h"
 #include "esp_lcd_panel_io.h"
@@ -131,6 +133,53 @@ esp_err_t init_tca9554(void) {
     return ESP_OK;
 }
 
+// One refill of a bounce buffer must finish within the time its lines take on screen, or the picture
+// breaks. A refill takes about 490 us, and up to 800 us more while the UI reads pictures from the same
+// PSRAM: 16 lines (829 us) were too few. 480 / lines must stay an even number.
+constexpr int kBounceLines = 30;
+constexpr int64_t kLineNs = (480 + 8 + 10 + 20) * 100;  // 10 MHz pixel clock
+constexpr int64_t kFrameNs = kLineNs * (480 + 8 + 20 + 10);
+constexpr uint32_t kRefillSlackUs = kBounceLines * kLineNs / 1000 - 500;
+DRAM_ATTR int64_t s_vsync_due_ns = 0;
+DRAM_ATTR int64_t s_fill_phase_ns = 0;  // earliest moment of the last refill, relative to the vsync
+DRAM_ATTR std::atomic<uint32_t> s_fill_worst_us{0};
+DRAM_ATTR std::atomic<uint32_t> s_fill_late{0};
+
+IRAM_ATTR bool on_lcd_vsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t*, void*) {
+    const int64_t now = esp_timer_get_time() * 1000;
+    s_vsync_due_ns += kFrameNs;
+    const int64_t late = now - s_vsync_due_ns;
+    if (late < 0 || late > 20 * kFrameNs) {
+        s_vsync_due_ns = now;
+    } else if (late > kFrameNs) {
+        s_vsync_due_ns += (late / kFrameNs) * kFrameNs;  // whole frames without an interrupt
+    }
+    return false;
+}
+
+IRAM_ATTR bool on_lcd_frame_filled(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t*, void*) {
+    if (s_vsync_due_ns == 0) return false;
+    const int64_t phase = esp_timer_get_time() * 1000 - s_vsync_due_ns;
+    if (s_fill_phase_ns == 0 || phase < s_fill_phase_ns) {
+        s_fill_phase_ns = phase;
+        return false;
+    }
+    const uint32_t late_us = static_cast<uint32_t>((phase - s_fill_phase_ns) / 1000);
+    if (late_us > s_fill_worst_us.load(std::memory_order_relaxed)) s_fill_worst_us.store(late_us, std::memory_order_relaxed);
+    if (late_us > kRefillSlackUs) s_fill_late.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
+void lcd_health_cb(void* /*arg*/) {
+    static uint32_t s_reported_us = 0;
+    const uint32_t late = s_fill_late.exchange(0);
+    const uint32_t worst = s_fill_worst_us.exchange(0);
+    if (late == 0 && worst <= s_reported_us) return;
+    s_reported_us = std::max(s_reported_us, worst);
+    ESP_LOGI(TAG, "LCD refill: up to %luus slower than usual (limit %lu), over the limit %lu times",
+             static_cast<unsigned long>(worst), static_cast<unsigned long>(kRefillSlackUs), static_cast<unsigned long>(late));
+}
+
 esp_err_t init_st7701_rgb(void) {
     esp_lcd_panel_io_handle_t panel_io = nullptr;
     spi_line_config_t line_cfg = {};
@@ -164,7 +213,7 @@ esp_err_t init_st7701_rgb(void) {
     rgb_cfg.data_width = 16;
     rgb_cfg.bits_per_pixel = 16;
     rgb_cfg.num_fbs = 1;
-    rgb_cfg.bounce_buffer_size_px = LCD_WIDTH * 16;
+    rgb_cfg.bounce_buffer_size_px = kBounceLines * LCD_WIDTH;
     rgb_cfg.dma_burst_size = 64;
     rgb_cfg.hsync_gpio_num = BSP_LCD_HSYNC;
     rgb_cfg.vsync_gpio_num = BSP_LCD_VSYNC;
@@ -207,13 +256,17 @@ esp_err_t init_st7701_rgb(void) {
         ESP_LOGE(TAG, "esp_lcd_new_panel_st7701 failed: %s", esp_err_to_name(err));
         return err;
     }
+    esp_lcd_rgb_panel_event_callbacks_t lcd_cbs = {};
+    lcd_cbs.on_vsync = on_lcd_vsync;
+    lcd_cbs.on_frame_buf_complete = on_lcd_frame_filled;
+    ESP_ERROR_CHECK(esp_lcd_rgb_panel_register_event_callbacks(s_lcd_panel, &lcd_cbs, nullptr));
     err = esp_lcd_panel_init(s_lcd_panel);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_lcd_panel_init failed: %s", esp_err_to_name(err));
         return err;
     }
     ESP_LOGI(TAG, "ST7701 480x480 RGB LCD initialized on Core %d (bb=%dpx)",
-             xPortGetCoreID(), LCD_WIDTH * 16);
+             xPortGetCoreID(), kBounceLines * LCD_WIDTH);
     return ESP_OK;
 }
 
@@ -444,6 +497,14 @@ esp_err_t board_lvgl_register(void) {
     tick_args.name = "lvgl_tick";
     ESP_ERROR_CHECK(esp_timer_create(&tick_args, &s_lvgl_tick_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(s_lvgl_tick_timer, 2000));
+
+    esp_timer_create_args_t health_args = {};
+    health_args.callback = &lcd_health_cb;
+    health_args.name = "lcd_health";
+    static esp_timer_handle_t s_health_timer = nullptr;
+    if (esp_timer_create(&health_args, &s_health_timer) == ESP_OK) {
+        esp_timer_start_periodic(s_health_timer, 10000000);
+    }
 
     s_lvgl_registered = true;
     ESP_LOGI(TAG, "LVGL 8.4 registered (draw buf: %u px / %u B in %s)",
