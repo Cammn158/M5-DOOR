@@ -34,6 +34,7 @@ DEAF_SESSION_S = 1.5
 SETTLE_S = 0.4
 MAX_RECONNECTS = 1       # a second try has never helped: then it was noise, not speech
 NOT_UNDERSTOOD_S = 3     # no transcript after a sentence: it was probably noise, listen again
+SLOW_SERVER_S = 9        # the same for the first sentence after a tap or wake word: a busy server takes 5 s
 MAX_NOT_UNDERSTOOD = 3   # in a row, then the conversation ends
 PREROLL_FRAMES = 8       # sent from before the speech was detected, so the first word is whole
 PREBUFFER_FRAMES = 10_000 // FRAME_MS  # speech kept while the connection is still opening
@@ -41,6 +42,10 @@ PREBUFFER_FRAMES = 10_000 // FRAME_MS  # speech kept while the connection is sti
 
 class ServerSilent(Exception):
     pass
+
+
+class NothingUnderstood(Exception):
+    """Somebody called us on purpose, but the server never made out a word."""
 
 
 class Conversation:
@@ -335,10 +340,13 @@ class Conversation:
                 self._resend = True
                 self._since = now
                 return
-            if self.state == "thinking" and not self._understood and total > NOT_UNDERSTOOD_S:
+            if self.state == "thinking" and not self._understood and total > (
+                    NOT_UNDERSTOOD_S if self._auto or self.understood_any or self._misses else SLOW_SERVER_S):
                 self._misses += 1
                 log.info("Nothing understood (%d)", self._misses)
                 if self._misses >= (1 if self._auto else MAX_NOT_UNDERSTOOD):
+                    if not self._auto and not self.understood_any:
+                        raise NothingUnderstood
                     return
                 self._mic.clear()
                 await self.link.listen()
@@ -549,6 +557,9 @@ class Assistant:
         except asyncio.CancelledError:
             log.info("Stopped by the user")
             pause = AFTER_TAP_S
+        except NothingUnderstood:
+            log.warning("Nothing understood at all: noise, or the server is overloaded")
+            problem = "Chưa nghe ra lời nào. Có thể server đang quá tải, thử lại sau nhé"
         except AudioError as exc:
             log.error("Audio: %s", exc)
             problem = "Không dùng được loa hoặc mic"

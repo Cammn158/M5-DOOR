@@ -256,6 +256,8 @@ def test_silence_ends_conversation():
 
 
 def test_noise_cannot_hold_the_conversation_open_forever(monkeypatch):
+    monkeypatch.setattr(app_module, "SLOW_SERVER_S", 0.4)
+    monkeypatch.setattr(app_module, "ERROR_SHOWN_S", 0.05)
     monkeypatch.setattr(app_module, "NOT_UNDERSTOOD_S", 0.2)
     monkeypatch.setattr(app_module, "DEAF_SESSION_S", 0.1)
 
@@ -264,7 +266,35 @@ def test_noise_cannot_hold_the_conversation_open_forever(monkeypatch):
         await until(lambda: display.states[-1] == "listening")
         await until(lambda: display.states[-1] == "idle")
 
+        assert "error" in display.states and any("quá tải" in t for t in display.texts), "tell them, do not just stop"
+
     scenario(FakeServer(silent=True), {"talking": "nonstop"}, script, max_sentence_s=1.0)
+
+
+def test_slow_server_is_waited_for(monkeypatch):
+    monkeypatch.setattr(app_module, "NOT_UNDERSTOOD_S", 0.3)
+    monkeypatch.setattr(app_module, "DEAF_SESSION_S", 0.2)
+    server = FakeServer(turns=1)
+    real = server.handler
+
+    async def slow(ws):
+        class Slow:
+            request = ws.request
+            send = staticmethod(ws.send)
+
+            async def __aiter__(self):
+                async for msg in ws:
+                    if isinstance(msg, str) and json.loads(msg).get("state") == "stop":
+                        await asyncio.sleep(1.2)
+                    yield msg
+        await real(Slow())
+    server.handler = slow
+
+    async def script(assistant, display, fake_audio):
+        assistant.events.put_nowait("wake")
+        await until(lambda: "speaking" in display.states)
+
+    scenario(server, {}, script)
 
 
 def test_tap_while_listening_ends_conversation():
