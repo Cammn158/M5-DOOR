@@ -12,6 +12,12 @@ constexpr uint32_t kMinRelayPulseMs         = 300;
 constexpr uint32_t kMaxRelayPulseMs         = 10000;
 constexpr uint32_t kDefaultFaceCooldownMs   = 5000;
 constexpr float    kDefaultFaceMinConf      = 0.58f;
+constexpr uint32_t kDefaultFaceDwellMs      = 1500;
+constexpr uint32_t kMinFaceDwellMs          = 500;
+constexpr uint32_t kMaxFaceDwellMs          = 5000;
+constexpr uint8_t  kDefaultMinFacePct       = 25;
+constexpr uint8_t  kMinFacePct              = 12;
+constexpr uint8_t  kMaxFacePct              = 60;
 constexpr int16_t  kDefaultTzOffsetMin      = 420;   // UTC+7 (Asia/Ho_Chi_Minh)
 
 struct AtomDaySchedule {
@@ -29,6 +35,9 @@ struct AtomDoorPolicy {
   bool            lockdown           = false;
   uint32_t        cooldown_ms        = kDefaultFaceCooldownMs;
   float           min_conf           = kDefaultFaceMinConf;
+  uint32_t        dwell_ms           = kDefaultFaceDwellMs;
+  uint8_t         min_face_pct       = kDefaultMinFacePct;
+  bool            require_frontal    = true;
   int16_t         tz_offset_min      = kDefaultTzOffsetMin;
   AtomDaySchedule schedule[7];       // 0=Mon .. 6=Sun
 };

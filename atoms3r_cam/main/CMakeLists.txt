@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.cc"
         "face_store.cc"
+        "face_intent_gate.cc"
         "grove_uart_proto.cc"
         "door_policy.cc"
         "door_relay.cc"

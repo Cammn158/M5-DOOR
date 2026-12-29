@@ -253,6 +253,9 @@ class FacePolicyRequest(BaseModel):
     cooldown_ms: int | None = None
     min_conf: float | None = None
     cam_rot_deg: int | None = None
+    dwell_ms: int | None = None
+    min_face_pct: int | None = None
+    require_frontal: bool | None = None
 
 
 class FaceEnrollRequest(BaseModel):
@@ -377,6 +380,9 @@ def api_admin_face_policy(body: FacePolicyRequest, door_hub_sid: str | None = Co
             body.cooldown_ms,
             body.min_conf,
             body.cam_rot_deg,
+            body.dwell_ms,
+            body.min_face_pct,
+            body.require_frontal,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
