@@ -16,7 +16,7 @@ namespace {
 constexpr const char* kNvsNs      = "atom_door";
 constexpr const char* kNvsKey     = "pol_v1";
 constexpr uint32_t    kPolicyMagic   = 0x41544D50U;  // "ATMP"
-constexpr uint32_t    kPolicyVersion = 2;
+constexpr uint32_t    kPolicyVersion = 3;
 
 struct PersistedPolicy {
   uint32_t       magic;
@@ -234,6 +234,9 @@ void DoorPolicyManager::SetDefaultPolicy(AtomDoorPolicy& out) {
   out.lockdown           = false;
   out.cooldown_ms        = kDefaultFaceCooldownMs;
   out.min_conf           = kDefaultFaceMinConf;
+  out.dwell_ms           = kDefaultFaceDwellMs;
+  out.min_face_pct       = kDefaultMinFacePct;
+  out.require_frontal    = true;
   out.tz_offset_min      = kDefaultTzOffsetMin;
   // Mon-Sat 07:00-22:00 enabled, Sun disabled by default
   for (int i = 0; i < 6; ++i) {
@@ -302,6 +305,8 @@ bool DoorPolicyManager::LoadFromNvs() {
   policy_.min_conf = std::clamp(policy_.min_conf, 0.30f, 0.99f);
   if (policy_.cooldown_ms < 500) policy_.cooldown_ms = 500;
   if (policy_.cooldown_ms > 60000) policy_.cooldown_ms = 60000;
+  policy_.dwell_ms = std::clamp(policy_.dwell_ms, kMinFaceDwellMs, kMaxFaceDwellMs);
+  policy_.min_face_pct = std::clamp(policy_.min_face_pct, kMinFacePct, kMaxFacePct);
   return true;
 }
 
@@ -333,6 +338,8 @@ bool DoorPolicyManager::Set(const AtomDoorPolicy& next) {
   policy_.min_conf = std::clamp(policy_.min_conf, 0.30f, 0.99f);
   if (policy_.cooldown_ms < 500) policy_.cooldown_ms = 500;
   if (policy_.cooldown_ms > 60000) policy_.cooldown_ms = 60000;
+  policy_.dwell_ms = std::clamp(policy_.dwell_ms, kMinFaceDwellMs, kMaxFaceDwellMs);
+  policy_.min_face_pct = std::clamp(policy_.min_face_pct, kMinFacePct, kMaxFacePct);
   if (policy_.tz_offset_min < -720 || policy_.tz_offset_min > 840) {
     policy_.tz_offset_min = kDefaultTzOffsetMin;
   }
@@ -397,6 +404,16 @@ bool DoorPolicyManager::ApplyPolicyJson(const std::string& json_line, std::strin
       double v = 0;
       if (!ParseNumber(json_line, pos, v)) { out_err = "invalid_min_conf"; return false; }
       next.min_conf = std::clamp(static_cast<float>(v), 0.30f, 0.99f);
+    } else if (key == "dwell_ms") {
+      double v = 0;
+      if (!ParseNumber(json_line, pos, v) || v < 0) { out_err = "invalid_dwell_ms"; return false; }
+      next.dwell_ms = std::clamp(static_cast<uint32_t>(std::lround(v)), kMinFaceDwellMs, kMaxFaceDwellMs);
+    } else if (key == "min_face_pct") {
+      double v = 0;
+      if (!ParseNumber(json_line, pos, v) || v < 0) { out_err = "invalid_min_face_pct"; return false; }
+      next.min_face_pct = static_cast<uint8_t>(std::clamp(std::lround(v), static_cast<long>(kMinFacePct), static_cast<long>(kMaxFacePct)));
+    } else if (key == "require_frontal") {
+      if (!ParseBool(json_line, pos, next.require_frontal)) { out_err = "invalid_require_frontal"; return false; }
     } else if (key == "tz_min") {
       double v = 0;
       if (!ParseNumber(json_line, pos, v)) { out_err = "invalid_tz_min"; return false; }

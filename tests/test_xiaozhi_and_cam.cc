@@ -10,6 +10,7 @@
 #include "contracts/door_service.h"
 #include "contracts/xiaozhi_bridge.h"
 #include "door_policy.h"
+#include "face_intent_gate.h"
 #include "face_store.h"
 #include "grove_uart_proto.h"
 #include "host_stubs.h"
@@ -470,12 +471,128 @@ void run_test(const char* name, bool (*fn)(void)) {
     }
 }
 
+atoms3r::FaceObservation make_face_obs(int cx, int cy, int bw, int bh, float score = 0.80f, float yaw_shift_px = 0.0f) {
+    atoms3r::FaceObservation obs{};
+    obs.valid = true;
+    obs.score = score;
+    obs.img_w = 240;
+    obs.img_h = 320;
+    obs.x0 = cx - bw / 2;
+    obs.x1 = cx + bw / 2;
+    obs.y0 = cy - bh / 2;
+    obs.y1 = cy + bh / 2;
+    obs.has_keypoints = true;
+    // esp-dl landmark order: 0=LE, 1=LM, 2=Nose, 3=RE, 4=RM
+    const int eye_dx = (bw * 32) / 100;
+    const int eye_y = cy - (bh * 12) / 100;
+    const int nose_y = cy + (bh * 4) / 100;
+    const int mouth_y = cy + (bh * 24) / 100;
+    const int mouth_dx = (bw * 26) / 100;
+    obs.kp[0] = cx - eye_dx / 2;
+    obs.kp[1] = eye_y;
+    obs.kp[2] = cx - mouth_dx / 2;
+    obs.kp[3] = mouth_y;
+    obs.kp[4] = cx + static_cast<int>(yaw_shift_px);
+    obs.kp[5] = nose_y;
+    obs.kp[6] = cx + eye_dx / 2;
+    obs.kp[7] = eye_y;
+    obs.kp[8] = cx + mouth_dx / 2;
+    obs.kp[9] = mouth_y;
+    return obs;
+}
+
+bool test_face_intent_gate_anti_passerby() {
+    atoms3r::FaceIntentGate gate;
+    atoms3r::FaceGateConfig cfg{};
+    cfg.dwell_ms = 1500;
+    cfg.min_face_pct = 25;
+    cfg.require_frontal = true;
+
+    // 1) Slow passerby crossing frame over 2.2s (even staying >1.5s in FOV) must NEVER trigger Ready
+    int64_t t_us = 1000000LL;
+    for (int i = 0; i <= 14; ++i) {
+        const int cx = 50 + i * 10;  // 50..190 px over 2.1s (~67 px/s walk-by)
+        auto obs = make_face_obs(cx, 150, 80, 96, 0.80f, 0.0f);
+        auto res = gate.Update(obs, t_us, cfg);
+        CHECK(res.status != atoms3r::FaceGateStatus::Ready);
+        t_us += 150000LL;  // 150ms per frame
+    }
+
+    // 2) Side-profile glance (nose shifted sideways -> high yaw) must be rejected
+    gate.Reset();
+    t_us = 5000000LL;
+    for (int i = 0; i < 12; ++i) {
+        auto obs = make_face_obs(120, 150, 80, 96, 0.85f, 14.0f);  // eye_dist=25, yaw=14/25=0.56 > 0.28
+        auto res = gate.Update(obs, t_us, cfg);
+        CHECK(res.status == atoms3r::FaceGateStatus::Idle);
+        CHECK(res.reject_reason == atoms3r::FaceGateRejectReason::NotFrontal);
+        t_us += 200000LL;
+    }
+
+    // 3) Far/small face (<25% frame width) and edge-of-frame face must be rejected
+    gate.Reset();
+    auto small_obs = make_face_obs(120, 150, 44, 52, 0.85f);  // 44/240 = 18.3% < 25%
+    auto small_res = gate.Update(small_obs, 9000000LL, cfg);
+    CHECK(small_res.status == atoms3r::FaceGateStatus::Idle);
+    CHECK(small_res.reject_reason == atoms3r::FaceGateRejectReason::TooSmall);
+
+    auto edge_obs = make_face_obs(30, 150, 80, 96, 0.85f);  // cx = 30/240 = 12.5% < 18% margin
+    auto edge_res = gate.Update(edge_obs, 9200000LL, cfg);
+    CHECK(edge_res.status == atoms3r::FaceGateStatus::Idle);
+    CHECK(edge_res.reject_reason == atoms3r::FaceGateRejectReason::OutOfRoi);
+
+    // 4) Stationary frontal user standing in front of door for 1.5s (with micro-jitter + 1 dropped blink frame) MUST trigger Ready
+    gate.Reset();
+    t_us = 12000000LL;
+    bool triggered = false;
+    const int jitter_x[10] = {0, 2, -2, 3, 1, -1, 2, 0, -2, 1};
+    for (int i = 0; i < 10; ++i) {
+        if (i == 4) {
+            // Simulate 1 brief missed frame (blink/glare) at +200ms -> should tolerate without reset
+            atoms3r::FaceObservation empty{};
+            auto miss_res = gate.Update(empty, t_us, cfg);
+            CHECK(miss_res.status == atoms3r::FaceGateStatus::Holding);
+        } else {
+            auto obs = make_face_obs(120 + jitter_x[i], 150 + (i % 2), 84, 100, 0.82f, 2.0f);
+            auto res = gate.Update(obs, t_us, cfg);
+            if (res.status == atoms3r::FaceGateStatus::Ready) {
+                CHECK(res.elapsed_ms >= 1500);
+                CHECK(res.valid_frames >= 4);
+                triggered = true;
+                break;
+            }
+            CHECK(res.status == atoms3r::FaceGateStatus::Holding);
+        }
+        t_us += 200000LL;  // 200ms steps -> Ready at i=8 (1600ms)
+    }
+    CHECK(triggered);
+
+    // 5) DoorPolicyManager JSON parsing & clamping of dwell_ms, min_face_pct, require_frontal
+    atoms3r::DoorPolicyManager pm;
+    std::string err;
+    CHECK(pm.ApplyPolicyJson(
+        "{\"cmd\":\"set_policy\",\"dwell_ms\":2000,\"min_face_pct\":30,\"require_frontal\":false}", err));
+    CHECK(pm.Get().dwell_ms == 2000);
+    CHECK(pm.Get().min_face_pct == 30);
+    CHECK(pm.Get().require_frontal == false);
+
+    // Out-of-range values clamp safely
+    CHECK(pm.ApplyPolicyJson(
+        "{\"cmd\":\"set_policy\",\"dwell_ms\":100,\"min_face_pct\":95,\"require_frontal\":true}", err));
+    CHECK(pm.Get().dwell_ms == atoms3r::kMinFaceDwellMs);
+    CHECK(pm.Get().min_face_pct == atoms3r::kMaxFacePct);
+    CHECK(pm.Get().require_frontal == true);
+
+    return true;
+}
+
 }  // namespace
 
 int main(void) {
     run_test("mcp_strictly_three_readonly_tools", test_mcp_strictly_three_readonly_tools);
     run_test("touch_machine_and_bridge_offline_online_bargein", test_touch_machine_and_bridge_offline_online_bargein);
     run_test("atoms3r_face_store_and_grove_uart_proto", test_atoms3r_face_store_and_grove_uart_proto);
+    run_test("face_intent_gate_anti_passerby", test_face_intent_gate_anti_passerby);
 
     host_stub_shutdown_tasks();
     std::printf("\nSummary: %d/%d tests passed.\n", g_tests_run - g_tests_failed, g_tests_run);

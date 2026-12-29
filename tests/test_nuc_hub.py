@@ -64,6 +64,19 @@ def test_hub_store_policy_and_auth() -> None:
         except ValueError:
             pass
 
+        # Anti-passerby face policy fields sync and clamping
+        st.update_face_policy(dwell_ms=2200, min_face_pct=30, require_frontal=False)
+        cmd = st.build_atom_policy_cmd()
+        assert cmd["dwell_ms"] == 2200
+        assert cmd["min_face_pct"] == 30
+        assert cmd["require_frontal"] is False
+
+        st.update_face_policy(dwell_ms=50, min_face_pct=99, require_frontal=True)
+        cmd2 = st.build_atom_policy_cmd()
+        assert cmd2["dwell_ms"] == 500
+        assert cmd2["min_face_pct"] == 60
+        assert cmd2["require_frontal"] is True
+
 
 def test_atom_bridge_stream_parser() -> None:
     events: list[dict] = []

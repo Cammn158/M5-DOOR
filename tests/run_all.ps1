@@ -51,6 +51,7 @@ try {
         "main/xiaozhi/ota_manager.cc",
         "main/xiaozhi/server_agent_sync.cc",
         "atoms3r_cam/main/face_store.cc",
+        "atoms3r_cam/main/face_intent_gate.cc",
         "atoms3r_cam/main/grove_uart_proto.cc",
         "atoms3r_cam/main/door_policy.cc"
     )

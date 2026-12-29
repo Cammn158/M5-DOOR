@@ -200,7 +200,10 @@
     if (d.face) {
       $("f-auto").checked = !!d.face.auto_unlock;
       if ($("f-any")) $("f-any").checked = d.face.any_face_unlock !== false;
+      if ($("f-frontal")) $("f-frontal").checked = d.face.require_frontal !== false;
       $("f-conf").value = String(d.face.min_conf);
+      if ($("f-dwell")) $("f-dwell").value = String(d.face.dwell_ms ?? 1500);
+      if ($("f-minsize")) $("f-minsize").value = String(d.face.min_face_pct ?? 25);
       $("f-cool").value = String(d.face.cooldown_ms);
       $("f-rot").value = String(d.face.cam_rot_deg);
     }
@@ -299,7 +302,10 @@
       body: JSON.stringify({
         auto_unlock: $("f-auto").checked,
         any_face_unlock: $("f-any") ? $("f-any").checked : true,
+        require_frontal: $("f-frontal") ? $("f-frontal").checked : true,
         min_conf: Number($("f-conf").value),
+        dwell_ms: $("f-dwell") ? Number($("f-dwell").value) : 1500,
+        min_face_pct: $("f-minsize") ? Number($("f-minsize").value) : 25,
         cooldown_ms: Number($("f-cool").value),
         cam_rot_deg: Number($("f-rot").value),
       }),

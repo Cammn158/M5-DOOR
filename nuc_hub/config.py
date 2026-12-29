@@ -81,6 +81,9 @@ def default_config() -> dict[str, Any]:
             "any_face_unlock": True,
             "cooldown_ms": 5000,
             "min_conf": 0.58,
+            "dwell_ms": 1500,
+            "min_face_pct": 25,
+            "require_frontal": True,
             "cam_rot_deg": 90,
         },
         "rate_limit": {
@@ -322,6 +325,9 @@ class HubStore:
         cooldown_ms: int | None = None,
         min_conf: float | None = None,
         cam_rot_deg: int | None = None,
+        dwell_ms: int | None = None,
+        min_face_pct: int | None = None,
+        require_frontal: bool | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             face = self._cfg["face"]
@@ -333,6 +339,12 @@ class HubStore:
                 face["cooldown_ms"] = max(500, min(60000, int(cooldown_ms)))
             if min_conf is not None:
                 face["min_conf"] = round(max(0.30, min(0.99, float(min_conf))), 2)
+            if dwell_ms is not None:
+                face["dwell_ms"] = max(500, min(5000, int(dwell_ms)))
+            if min_face_pct is not None:
+                face["min_face_pct"] = max(12, min(60, int(min_face_pct)))
+            if require_frontal is not None:
+                face["require_frontal"] = bool(require_frontal)
             if cam_rot_deg is not None:
                 if cam_rot_deg not in (0, 90, 180, 270):
                     raise ValueError("Góc xoay phải là 0, 90, 180 hoặc 270")
@@ -357,6 +369,9 @@ class HubStore:
                 "relay_active": int(cfg["relay"]["active_level"]),
                 "cooldown_ms": int(cfg["face"]["cooldown_ms"]),
                 "min_conf": float(cfg["face"]["min_conf"]),
+                "dwell_ms": int(cfg["face"].get("dwell_ms", 1500)),
+                "min_face_pct": int(cfg["face"].get("min_face_pct", 25)),
+                "require_frontal": bool(cfg["face"].get("require_frontal", True)),
                 "tz_min": int(cfg.get("tz_offset_min", 420)),
                 "schedule": sched_compact,
             }

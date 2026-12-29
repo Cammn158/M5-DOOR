@@ -2,6 +2,7 @@
 #include "door_policy.h"
 #include "door_relay.h"
 #include "echo_audio.h"
+#include "face_intent_gate.h"
 #include "face_store.h"
 #include "grove_uart_proto.h"
 
@@ -54,7 +55,8 @@ constexpr const char* kTag = "atoms3r_cam";
 constexpr int64_t kEnrollTimeoutUs    = 15LL * 1000LL * 1000LL;  // 15s enroll capture window
 constexpr int64_t kEnrollSampleGapUs  = 150LL * 1000LL;          // 150ms between averaged samples
 constexpr size_t  kEnrollSamples      = 5;                       // Average 5 frames for stability
-constexpr int64_t kRecogIntervalUs    = 500LL * 1000LL;          // 500ms min interval between UART match/unknown events
+constexpr int64_t kDwellEmbedGapUs    = 350LL * 1000LL;          // Sample face embedding every 350ms during steady hold
+constexpr size_t  kDwellMaxSamples    = 3;                       // Average up to 3 steady frames before matching
 constexpr int64_t kPreviewTimeoutUs   = 60LL * 1000LL * 1000LL;  // 60s safety timeout for manual preview
 constexpr int64_t kPreviewFastUs      = 65LL * 1000LL;           // ~15 fps over USB-C CDC
 constexpr uint8_t kPreviewJpgQuality  = 30;
@@ -269,11 +271,11 @@ class FacePipeline {
   bool Init() {
 #if defined(ATOMS3R_HAS_ESPDL_V3)
     detector_ = std::make_unique<HumanFaceDetect>();
-    // Lower MSR/MNP thresholds for GC0308 indoor lighting recall
-    detector_->set_score_thr(0.30f, 0);
-    detector_->set_score_thr(0.35f, 1);
+    // Moderate thresholds for GC0308 indoor recall; FaceIntentGate enforces higher score + pose/dwell
+    detector_->set_score_thr(0.35f, 0);
+    detector_->set_score_thr(0.40f, 1);
     feat_extractor_ = std::make_unique<HumanFaceFeat>();
-    ESP_LOGI(kTag, "Initialized esp-dl v3 HumanFaceDetect (thr=0.30/0.35) + HumanFaceFeat");
+    ESP_LOGI(kTag, "Initialized esp-dl v3 HumanFaceDetect (thr=0.35/0.40) + HumanFaceFeat");
     return true;
 #elif defined(ATOMS3R_HAS_ESPDL_V2)
     msr01_ = std::make_unique<HumanFaceDetectMSR01>(0.3F, 0.3F, 10, 0.3F);
@@ -287,18 +289,18 @@ class FacePipeline {
 #endif
   }
 
-  // Returns true if a face with valid embedding was extracted from RGB565 frame.
-  bool ExtractBestFaceEmbedding(uint8_t* buf,
-                                uint16_t width,
-                                uint16_t height,
-                                std::vector<float>& out_embedding,
-                                FaceBoxNorm* out_box = nullptr) {
-    out_embedding.clear();
+  // Fast detector-only pass: returns best face bbox, detector score, and 5 keypoints.
+  bool DetectBestFace(uint8_t* buf,
+                      uint16_t width,
+                      uint16_t height,
+                      FaceObservation& out_obs,
+                      FaceBoxNorm* out_box = nullptr) {
+    out_obs = FaceObservation{};
     if (out_box) *out_box = FaceBoxNorm{};
     if (!buf || width == 0 || height == 0) return false;
 
 #if defined(ATOMS3R_HAS_ESPDL_V3)
-    if (!detector_ || !feat_extractor_) return false;
+    if (!detector_) return false;
     dl::image::img_t img{};
     img.data = buf;
     img.width = width;
@@ -308,7 +310,6 @@ class FacePipeline {
     auto& results = detector_->run(img);
     if (results.empty()) return false;
 
-    // Pick largest detected face bounding box
     const dl::detect::result_t* best = nullptr;
     int best_area = -1;
     for (const auto& res : results) {
@@ -322,6 +323,20 @@ class FacePipeline {
       }
     }
     if (!best) return false;
+
+    out_obs.valid = true;
+    out_obs.score = best->score;
+    out_obs.img_w = static_cast<int>(width);
+    out_obs.img_h = static_cast<int>(height);
+    out_obs.x0 = best->box[0];
+    out_obs.y0 = best->box[1];
+    out_obs.x1 = best->box[2];
+    out_obs.y1 = best->box[3];
+    out_obs.has_keypoints = true;
+    for (size_t i = 0; i < 10; ++i) {
+      out_obs.kp[i] = best->keypoint[i];
+    }
+
     if (out_box) {
       out_box->valid = true;
       out_box->x0 = NormCoord(best->box[0], static_cast<int>(width));
@@ -329,8 +344,34 @@ class FacePipeline {
       out_box->x1 = NormCoord(best->box[2], static_cast<int>(width));
       out_box->y1 = NormCoord(best->box[3], static_cast<int>(height));
     }
+    return true;
+#else
+    (void)buf;
+    (void)width;
+    (void)height;
+    return false;
+#endif
+  }
 
-    dl::TensorBase* feat_tensor = feat_extractor_->run(img, best->keypoint);
+  // Runs face recognition embedding model on a previously detected face's keypoints.
+  bool ExtractEmbedding(uint8_t* buf,
+                        uint16_t width,
+                        uint16_t height,
+                        const FaceObservation& obs,
+                        std::vector<float>& out_embedding) {
+    out_embedding.clear();
+    if (!buf || width == 0 || height == 0 || !obs.valid || !obs.has_keypoints) return false;
+
+#if defined(ATOMS3R_HAS_ESPDL_V3)
+    if (!feat_extractor_) return false;
+    dl::image::img_t img{};
+    img.data = buf;
+    img.width = width;
+    img.height = height;
+    img.pix_type = dl::image::DL_IMAGE_PIX_TYPE_RGB565BE;
+
+    std::vector<int> kp(obs.kp, obs.kp + 10);
+    dl::TensorBase* feat_tensor = feat_extractor_->run(img, kp);
     if (!feat_tensor || !feat_tensor->data || feat_tensor->size <= 0) return false;
     const size_t dim = std::min<size_t>(static_cast<size_t>(feat_tensor->size), kFaceMaxEmbedDim);
     out_embedding.resize(dim);
@@ -354,59 +395,8 @@ class FacePipeline {
       return false;
     }
     return true;
-
-#elif defined(ATOMS3R_HAS_ESPDL_V2)
-    if (!msr01_ || !mnp01_ || !recognizer_) return false;
-    std::vector<int> shape = {static_cast<int>(fb->height), static_cast<int>(fb->width), 3};
-    // Convert RGB565 -> RGB888 buffer for esp-dl v2
-    const size_t px_count = static_cast<size_t>(fb->width) * static_cast<size_t>(fb->height);
-    std::vector<uint8_t> rgb888(px_count * 3);
-    const uint16_t* src16 = reinterpret_cast<const uint16_t*>(fb->buf);
-    for (size_t i = 0; i < px_count; ++i) {
-      // Big-endian RGB565 from esp32-camera
-      const uint16_t p = static_cast<uint16_t>((src16[i] >> 8) | (src16[i] << 8));
-      rgb888[i * 3 + 0] = static_cast<uint8_t>(((p >> 11) & 0x1F) << 3);
-      rgb888[i * 3 + 1] = static_cast<uint8_t>(((p >> 5) & 0x3F) << 2);
-      rgb888[i * 3 + 2] = static_cast<uint8_t>((p & 0x1F) << 3);
-    }
-
-    auto candidates = msr01_->infer(rgb888.data(), shape);
-    auto results = mnp01_->infer(rgb888.data(), shape, candidates);
-    if (results.empty()) return false;
-
-    const dl::detect::result_t* best = nullptr;
-    int best_area = -1;
-    for (const auto& res : results) {
-      if (res.box.size() < 4 || res.keypoint.size() < 10) continue;
-      const int w = std::max(0, res.box[2] - res.box[0]);
-      const int h = std::max(0, res.box[3] - res.box[1]);
-      const int area = w * h;
-      if (area > best_area) {
-        best_area = area;
-        best = &res;
-      }
-    }
-    if (!best) return false;
-    if (out_box) {
-      out_box->valid = true;
-      out_box->x0 = NormCoord(best->box[0], static_cast<int>(width));
-      out_box->y0 = NormCoord(best->box[1], static_cast<int>(height));
-      out_box->x1 = NormCoord(best->box[2], static_cast<int>(width));
-      out_box->y1 = NormCoord(best->box[3], static_cast<int>(height));
-    }
-
-    dl::Tensor<int8_t>* feat = recognizer_->recognize(rgb888.data(), shape, best->keypoint);
-    if (!feat || feat->get_size() <= 0) return false;
-    const size_t dim = std::min<size_t>(static_cast<size_t>(feat->get_size()), kFaceMaxEmbedDim);
-    out_embedding.resize(dim);
-    const int8_t* ptr = feat->get_element_ptr();
-    const float scale = DL_SCALE(feat->exponent);
-    for (size_t i = 0; i < dim; ++i) {
-      out_embedding[i] = static_cast<float>(ptr[i]) * scale;
-    }
-    return true;
 #else
-    (void)fb;
+    (void)obs;
     return false;
 #endif
   }
@@ -540,7 +530,7 @@ std::string FormatStatusEvent(AppContext& ctx) {
   const unsigned psram_kb =
       static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) / 1024u);
 
-  char buf[704];
+  char buf[768];
   std::snprintf(
       buf, sizeof(buf),
       "{\"evt\":\"status\",\"fw\":\"%s\",\"faces\":%u,\"cam_ok\":%s,\"cam_err\":\"%s\","
@@ -548,6 +538,7 @@ std::string FormatStatusEvent(AppContext& ctx) {
       "\"iram_kb\":%u,\"min_iram_kb\":%u,\"psram_kb\":%u,"
       "\"relay_gpio\":%d,\"relay_active\":%u,\"pulse_ms\":%lu,\"relay_on\":%s,"
       "\"auto_unlock\":%s,\"any_face_unlock\":%s,\"lockdown\":%s,\"cooldown_ms\":%lu,\"min_conf\":%.2f,"
+      "\"dwell_ms\":%lu,\"min_face_pct\":%u,\"require_frontal\":%s,"
       "\"tz_min\":%d,\"time_synced\":%s,\"allowed_now\":%s,\"reason\":\"%s\","
       "\"rtc_iso\":\"%s\",\"rot_deg\":%d}\n",
       kFirmwareVersion,
@@ -569,6 +560,9 @@ std::string FormatStatusEvent(AppContext& ctx) {
       pol.lockdown ? "true" : "false",
       static_cast<unsigned long>(pol.cooldown_ms),
       static_cast<double>(pol.min_conf),
+      static_cast<unsigned long>(pol.dwell_ms),
+      static_cast<unsigned>(pol.min_face_pct),
+      pol.require_frontal ? "true" : "false",
       static_cast<int>(pol.tz_offset_min),
       synced ? "true" : "false",
       allowed ? "true" : "false",
@@ -840,10 +834,13 @@ extern "C" void app_main(void) {
   // 7. Announce readiness over USB-C
   proto.SendReady();
 
-  // 5. Main camera capture, rotation, preview streaming, enrollment, and face recognition loop
-  int64_t last_recog_us = 0;
+  // 5. Main camera capture, rotation, preview streaming, enrollment, and anti-passerby face recognition loop
   int64_t last_preview_us = 0;
   std::vector<float> embedding;
+  FaceIntentGate face_gate;
+  std::vector<float> dwell_embed_sum;
+  size_t dwell_embed_count = 0;
+  int64_t last_dwell_embed_us = 0;
   constexpr size_t kRotBufPixels = 320u * 240u;
   auto* rot_buf = static_cast<uint16_t*>(
       heap_caps_malloc(kRotBufPixels * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -956,9 +953,9 @@ extern "C" void app_main(void) {
     }
 
     FaceBoxNorm box{};
-    const bool got_face = ctx.pipeline_ok
-                              ? ctx.pipeline.ExtractBestFaceEmbedding(
-                                    work_buf, work_w, work_h, embedding, &box)
+    FaceObservation obs{};
+    const bool detected = ctx.pipeline_ok
+                              ? ctx.pipeline.DetectBestFace(work_buf, work_w, work_h, obs, &box)
                               : false;
 
     if (preview_on) {
@@ -968,10 +965,18 @@ extern "C" void app_main(void) {
       }
     }
 
-    esp_camera_fb_return(fb);
-
     if (enrolling) {
-      if (got_face && !embedding.empty()) {
+      face_gate.Reset();
+      dwell_embed_sum.clear();
+      dwell_embed_count = 0;
+      last_dwell_embed_us = 0;
+
+      const bool got_embed =
+          detected && ctx.pipeline.ExtractEmbedding(work_buf, work_w, work_h, obs, embedding) &&
+          !embedding.empty();
+      esp_camera_fb_return(fb);
+
+      if (got_embed) {
         bool ready_to_save = false;
         size_t cnt = 0;
         std::vector<float> sum_copy;
@@ -1013,16 +1018,76 @@ extern "C" void app_main(void) {
       continue;
     }
 
-    // Normal recognition mode + autonomous on-device schedule check & one-shot 3s relay pulse
-    if (got_face && !embedding.empty() && (now_us - last_recog_us >= kRecogIntervalUs)) {
-      last_recog_us = now_us;
-      AtomDoorPolicy pol{};
-      {
-        std::lock_guard<std::mutex> lock(ctx.policy_mutex);
-        pol = ctx.policy.Get();
+    // Normal recognition mode with multi-layer anti-passerby gate:
+    // requires close, centered, frontal, stationary face held continuously for pol.dwell_ms.
+    AtomDoorPolicy pol{};
+    {
+      std::lock_guard<std::mutex> lock(ctx.policy_mutex);
+      pol = ctx.policy.Get();
+    }
+
+    FaceGateConfig gate_cfg{};
+    gate_cfg.dwell_ms        = pol.dwell_ms;
+    gate_cfg.min_face_pct    = pol.min_face_pct;
+    gate_cfg.require_frontal = pol.require_frontal;
+
+    const FaceGateResult gate_res = face_gate.Update(obs, now_us, gate_cfg);
+    if (gate_res.anchor_reset || gate_res.status == FaceGateStatus::Idle) {
+      dwell_embed_sum.clear();
+      dwell_embed_count = 0;
+      last_dwell_embed_us = 0;
+    }
+
+    // Accumulate up to kDwellMaxSamples embeddings while face stays stationary,
+    // improving recognition accuracy without slowing down detection FPS on non-qualifying frames.
+    const bool want_sample =
+        detected &&
+        ((gate_res.status == FaceGateStatus::Holding &&
+          gate_res.elapsed_ms >= 250 &&
+          dwell_embed_count < kDwellMaxSamples &&
+          (dwell_embed_count == 0 || (now_us - last_dwell_embed_us) >= kDwellEmbedGapUs)) ||
+         (gate_res.status == FaceGateStatus::Ready && dwell_embed_count == 0));
+
+    if (want_sample) {
+      if (ctx.pipeline.ExtractEmbedding(work_buf, work_w, work_h, obs, embedding) &&
+          !embedding.empty()) {
+        if (dwell_embed_sum.empty()) {
+          dwell_embed_sum.assign(embedding.size(), 0.0f);
+        }
+        if (embedding.size() == dwell_embed_sum.size()) {
+          for (size_t i = 0; i < embedding.size(); ++i) {
+            dwell_embed_sum[i] += embedding[i];
+          }
+          dwell_embed_count++;
+          last_dwell_embed_us = now_us;
+        }
       }
-      const FaceMatchResult match = ctx.store.Match(
-          embedding.data(), static_cast<uint16_t>(embedding.size()), pol.min_conf);
+    }
+
+    esp_camera_fb_return(fb);
+
+    if (gate_res.status == FaceGateStatus::Ready) {
+      // Reset gate immediately so the next trigger requires a fresh steady dwell
+      face_gate.Reset();
+
+      FaceMatchResult match{};
+      if (dwell_embed_count > 0 && !dwell_embed_sum.empty()) {
+        const float inv = 1.0f / static_cast<float>(dwell_embed_count);
+        std::vector<float> avg(dwell_embed_sum.size());
+        for (size_t i = 0; i < dwell_embed_sum.size(); ++i) {
+          avg[i] = dwell_embed_sum[i] * inv;
+        }
+        std::vector<float> norm(avg.size());
+        const float* query_ptr = FaceStore::NormalizeEmbedding(
+                                     avg.data(), static_cast<uint16_t>(avg.size()), norm.data())
+                                     ? norm.data()
+                                     : avg.data();
+        match = ctx.store.Match(query_ptr, static_cast<uint16_t>(avg.size()), pol.min_conf);
+      }
+      dwell_embed_sum.clear();
+      dwell_embed_count = 0;
+      last_dwell_embed_us = 0;
+
       if (match.matched) {
         ctx.link.SendLine(GroveUartProto::FormatMatch(match.id, match.name, match.conf));
 
@@ -1055,13 +1120,6 @@ extern "C" void app_main(void) {
         }
       } else {
         if (pol.auto_unlock && pol.any_face_unlock) {
-          // Minimum normalized face size (~17% of frame width & height) to avoid
-          // triggering on passersby far down the hallway.
-          constexpr uint8_t kAnyFaceMinBoxSpan = 44;
-          const bool close_enough =
-              box.valid && (box.x1 > box.x0) && (box.y1 > box.y0) &&
-              static_cast<uint8_t>(box.x1 - box.x0) >= kAnyFaceMinBoxSpan &&
-              static_cast<uint8_t>(box.y1 - box.y0) >= kAnyFaceMinBoxSpan;
           const char* reason = "ok";
           bool allowed = false;
           {
@@ -1070,16 +1128,14 @@ extern "C" void app_main(void) {
                 CurrentUtcEpochSec(), ctx.time_synced.load(), nullptr, nullptr, &reason);
           }
           if (allowed) {
-            if (close_enough) {
-              const int64_t cooldown_us = static_cast<int64_t>(pol.cooldown_ms) * 1000LL;
-              if (ctx.last_face_unlock_us == 0 ||
-                  (now_us - ctx.last_face_unlock_us) >= cooldown_us) {
-                ctx.last_face_unlock_us = now_us;
-                if (ctx.relay.Pulse(pol.relay_pulse_ms) == ESP_OK) {
-                  ctx.audio.PlayChime(AtomChime::UnlockOk);
-                  ctx.link.SendLine(GroveUartProto::FormatDoorUnlock(
-                      "face_any", "Khach", -1, match.conf, pol.relay_pulse_ms));
-                }
+            const int64_t cooldown_us = static_cast<int64_t>(pol.cooldown_ms) * 1000LL;
+            if (ctx.last_face_unlock_us == 0 ||
+                (now_us - ctx.last_face_unlock_us) >= cooldown_us) {
+              ctx.last_face_unlock_us = now_us;
+              if (ctx.relay.Pulse(pol.relay_pulse_ms) == ESP_OK) {
+                ctx.audio.PlayChime(AtomChime::UnlockOk);
+                ctx.link.SendLine(GroveUartProto::FormatDoorUnlock(
+                    "face_any", "Khach", -1, match.conf, pol.relay_pulse_ms));
               }
             }
           } else {
