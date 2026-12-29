@@ -8,6 +8,7 @@
 #include "ambient_audio_observer.h"
 #include "board_hal.h"
 #include "cJSON.h"
+#include "contracts/assist_bridge.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -76,6 +77,11 @@ constexpr int64_t AUTO_TURN_MAX_MS = 22000LL;
 constexpr int64_t LOCAL_VAD_NO_SPEECH_TIMEOUT_MS = 5000LL;
 constexpr int64_t WAKE_SPEECH_SETTLE_MS = 750LL;
 constexpr int64_t TTS_GUARD_MS = 650LL;
+constexpr int64_t RESULT_TONES_MS = 330LL;     // the two tones after a command that was carried out here
+constexpr int64_t NOTICE_MS = 5000LL;          // how long its result stays on the screen
+constexpr int64_t FOLLOW_UP_MUSIC_MS = 4000LL; // do not keep the music waiting
+constexpr size_t MCP_RESP_CAP = 16384;
+constexpr int64_t LIGHT_ANSWER_MS = 5000LL;    // the lamp has obeyed: do not wait longer for the AI's comment
 constexpr int16_t MIN_SPEECH_PEAK_THR = 450;
 constexpr int16_t MAX_SPEECH_PEAK_THR = 2500;
 constexpr uint8_t ENERGY_STREAK_MIN_FRAMES = 2;
@@ -96,6 +102,8 @@ enum TaskBits : uint32_t {
     BIT_PTT_START       = (1U << 8),
     BIT_PTT_STOP        = (1U << 9),
     BIT_CANCEL_TURN     = (1U << 10),
+    BIT_LOCAL_COMMAND   = (1U << 11),  // the sentence is carried out here, see assist_bridge.h
+    BIT_CUT_ANSWER      = (1U << 12),
 };
 
 struct ClientCtx {
@@ -175,6 +183,11 @@ struct ClientCtx {
     std::atomic<uint32_t> ws_gen{0};
     std::atomic<uint8_t> relink_fails{0};
     std::atomic<bool> drop_reply{false};     // user cancelled: ignore what is left of the old answer
+    std::atomic<bool> local_turn{false};     // this sentence is done, the AI must not do it again
+    std::atomic<bool> light_turn{false};     // the lamp is being switched while the AI answers
+    std::atomic<bool> voiced{false};         // something of this answer was heard
+    std::atomic<bool> name_required{false};  // hands-free turns only count when the panel is called by name
+    int64_t notice_until_ms = 0;             // the idle subtitle shows a result until then
     std::atomic<int64_t> last_rx_ms{0};
     std::atomic<int64_t> link_up_since_ms{0};
     bool sta_was_online = false;
@@ -269,7 +282,8 @@ void format_idle_subtitle(char* out, size_t len) {
         return;
     }
     if (hands_free_live()) {
-        std::snprintf(out, len, "Cứ nói • Mình đang nghe nè");
+        std::snprintf(out, len, g_ctx.name_required.load() ? "Gọi \"Trung ơi\" rồi nói • Mình đang nghe"
+                                                           : "Cứ nói • Mình đang nghe nè");
         return;
     }
     if (!g_ctx.wake_word_enabled) {
@@ -284,6 +298,7 @@ void format_idle_subtitle(char* out, size_t len) {
 
 void set_state_and_notify(XiaozhiState st, const char* subtitle) {
     g_ctx.state.store(st);
+    assist_on_talk(st != XiaozhiState::Idle && st != XiaozhiState::Error);
     if (g_ctx.cbs.on_state_change) {
         g_ctx.cbs.on_state_change(st, subtitle ? subtitle : "");
     }
@@ -492,10 +507,14 @@ void start_listening_turn(bool play_chime, bool from_wake_word = false, bool man
         set_state_and_notify(XiaozhiState::Idle, "Mic đang bận (Intercom)");
         return;
     }
+    assist_on_talk(true);  // quiet before the chime
     g_ctx.ws_prewarming.store(false);
     g_ctx.relink_fails.store(0);
     g_ctx.next_relink_ms = 0;
     g_ctx.drop_reply.store(false);
+    g_ctx.local_turn.store(false);
+    g_ctx.light_turn.store(false);
+    g_ctx.notice_until_ms = 0;
     g_ctx.closing_turn.store(false);
     g_ctx.consecutive_tx_fails = 0;
     g_ctx.speech_active_ms = 0;
@@ -748,12 +767,20 @@ void handle_ws_text_message(const char* json_str) {
             if (g_ctx.opus_dec) opus_decoder_ctl(g_ctx.opus_dec, OPUS_RESET_STATE);
 #endif
             ESP_LOGI(TAG, "TTS start");
+            g_ctx.voiced.store(false);
             set_state_and_notify(XiaozhiState::Speaking, "Đang trả lời...");
         } else if (std::strcmp(st_str, "sentence_start") == 0) {
             const cJSON* txt = cJSON_GetObjectItemCaseSensitive(root, "text");
             const char* sub = (cJSON_IsString(txt) && txt->valuestring) ? txt->valuestring : "Đang trả lời...";
             ESP_LOGI(TAG, "TTS sentence: %s", sub);
-            set_state_and_notify(XiaozhiState::Speaking, sub);
+            if (assist_is_code(sub)) {  // the AI reads a tool call aloud instead of making it
+                g_ctx.speaker_abort.store(true);
+                g_ctx.drop_reply.store(true);
+                board_audio_flush_playback();
+                if (g_ctx.worker_task) xTaskNotify(g_ctx.worker_task, BIT_CUT_ANSWER, eSetBits);
+            } else {
+                set_state_and_notify(XiaozhiState::Speaking, sub);
+            }
         } else if (std::strcmp(st_str, "stop") == 0) {
             ESP_LOGI(TAG, "TTS stop");
             if (g_ctx.worker_task) {
@@ -766,7 +793,22 @@ void handle_ws_text_message(const char* json_str) {
         if (cJSON_IsString(txt) && txt->valuestring && txt->valuestring[0] != '%' && !g_ctx.drop_reply.load()) {
             g_ctx.turn_got_text.store(true);
             g_ctx.open_mic_empty.store(0);
-            if (g_ctx.state.load() == XiaozhiState::Listening && g_ctx.mic_streaming.load()) {
+            const AssistKind kind = assist_understand(txt->valuestring);
+            if (kind == AssistKind::Command) {
+                ESP_LOGI(TAG, "STT, for the panel itself: %s", txt->valuestring);
+                g_ctx.drop_reply.store(true);
+                g_ctx.local_turn.store(true);
+                g_ctx.mic_streaming.store(false);
+                g_ctx.thinking_since_ms = 0;
+                set_state_and_notify(XiaozhiState::Thinking, txt->valuestring);
+                if (g_ctx.worker_task) xTaskNotify(g_ctx.worker_task, BIT_LOCAL_COMMAND, eSetBits);
+            } else if (kind == AssistKind::None && g_ctx.auto_turn.load() && g_ctx.name_required.load() &&
+                       !assist_called_by_name(txt->valuestring)) {
+                ESP_LOGI(TAG, "STT, not talking to us: %s", txt->valuestring);
+                g_ctx.drop_reply.store(true);
+                g_ctx.local_turn.store(true);
+                if (g_ctx.worker_task) xTaskNotify(g_ctx.worker_task, BIT_CANCEL_TURN, eSetBits);
+            } else if (g_ctx.state.load() == XiaozhiState::Listening && g_ctx.mic_streaming.load()) {
                 ESP_LOGI(TAG, "STT (interim while listening): %s", txt->valuestring);
                 if (g_ctx.cbs.on_state_change) {
                     g_ctx.cbs.on_state_change(XiaozhiState::Listening, txt->valuestring);
@@ -776,15 +818,20 @@ void handle_ws_text_message(const char* json_str) {
                 g_ctx.thinking_since_ms = now_ms();
                 set_state_and_notify(XiaozhiState::Thinking, txt->valuestring);
             }
+            if (kind == AssistKind::Light) {
+                g_ctx.light_turn.store(true);
+                assist_start_light();
+            }
         }
     } else if (std::strcmp(type, "mcp") == 0) {
         const cJSON* payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
         if (cJSON_IsObject(payload)) {
             const cJSON* m = cJSON_GetObjectItemCaseSensitive(payload, "method");
             const char* m_str = (cJSON_IsString(m) && m->valuestring) ? m->valuestring : "?";
-            char* req_str = cJSON_PrintUnformatted(payload);
+            const bool done_here = g_ctx.local_turn.load() && std::strcmp(m_str, "tools/call") == 0;
+            if (done_here) ESP_LOGI(TAG, "Tool call ignored: already done here, or not meant for us");
+            char* req_str = done_here ? nullptr : cJSON_PrintUnformatted(payload);
             if (req_str) {
-                constexpr size_t MCP_RESP_CAP = 8192;
                 char* resp_str = static_cast<char*>(heap_caps_malloc(MCP_RESP_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
                 if (!resp_str) resp_str = static_cast<char*>(malloc(MCP_RESP_CAP));
                 if (resp_str) {
@@ -863,7 +910,7 @@ void ws_event_handler(void* args, esp_event_base_t /*base*/, int32_t event_id, v
             g_ctx.hello_acked.store(false);
             g_ctx.mic_streaming.store(false);
             g_ctx.tail_draining.store(false);
-            board_audio_flush_playback();
+            if (g_ctx.state.load() != XiaozhiState::Idle) board_audio_flush_playback();  // idle: that is music
             if (active_listen && !g_ctx.mic_paused.load() && is_sta_online() &&
                 g_ctx.turn_had_connected.load() && !g_ctx.turn_recovery_used.load()) {
                 if (!g_ctx.turn_recovering.exchange(true) && g_ctx.worker_task) {
@@ -973,12 +1020,14 @@ void ws_event_handler(void* args, esp_event_base_t /*base*/, int32_t event_id, v
                         if (decoded > 0 && !g_ctx.speaker_abort.load()) {
                             // 250ms timeout (>60ms frame) applies clean TCP backpressure instead of chopping music
                             board_audio_write_pcm(g_ctx.opus_rx_pcm, static_cast<size_t>(decoded), 250);
+                            g_ctx.voiced.store(true);
                         }
                     }
 #endif
                 } else if (data->data_len >= 2 && !g_ctx.speaker_abort.load()) {
                     board_audio_write_pcm(reinterpret_cast<const int16_t*>(data->data_ptr),
                                           static_cast<size_t>(data->data_len) / sizeof(int16_t), 250);
+                    g_ctx.voiced.store(true);
                 }
             }
             break;
@@ -1529,7 +1578,7 @@ void poll_open_mic(void) {
         set_state_and_notify(XiaozhiState::Idle, idle_sub);
     }
     const int64_t t = now_ms();
-    if (board_audio_is_playing()) {  // chime or door alert: not somebody talking
+    if (board_audio_is_playing() || assist_is_ringing()) {  // chime, music, alarm or door alert: not somebody talking
         g_ctx.open_mic_rest_until_ms = std::max(g_ctx.open_mic_rest_until_ms, t + 600);
     }
     if (!live || !idle || g_ctx.pending_listen_after_hello || t < g_ctx.guard_until_ms.load() ||
@@ -1556,6 +1605,41 @@ void poll_open_mic(void) {
              static_cast<unsigned>(snap.noise_floor), static_cast<int>(thr));
     freeze_turn_noise_threshold();
     start_listening_turn(false);
+}
+
+void play_result(bool ok) {
+    board_audio_play_tone(660, 120);
+    board_audio_play_tone(ok ? 990 : 440, 160);
+}
+
+// The answer is over: wait for a next sentence, or go back to rest. A result that was carried out here is shown.
+void end_answer(const AssistResult* shown, bool end) {
+    const int64_t t = now_ms();
+    const int64_t guard = TTS_GUARD_MS + (shown ? RESULT_TONES_MS : 0);
+    g_ctx.vad_speaking.store(false);
+    g_ctx.last_mic_energy_ms.store(0);
+    g_ctx.energy_streak_frames.store(0);
+    g_ctx.guard_until_ms.store(t + guard);
+    if (!end && g_ctx.follow_up_sec > 0 && g_ctx.ws_connected.load()) {
+        int64_t window_ms = static_cast<int64_t>(g_ctx.follow_up_sec) * 1000LL;
+        if (assist_music_active()) window_ms = std::min(window_ms, FOLLOW_UP_MUSIC_MS);
+        tx_ring_flush();
+        g_ctx.follow_up_preroll.store(true);
+        g_ctx.follow_up_until_ms = t + guard + window_ms;
+        g_ctx.follow_up_until_atomic.store(g_ctx.follow_up_until_ms, std::memory_order_relaxed);
+        g_ctx.follow_up_total_ms.store(static_cast<uint32_t>(guard + window_ms), std::memory_order_relaxed);
+        set_state_and_notify(XiaozhiState::FollowUp, shown ? shown->text : "Đang chờ bạn nói tiếp...");
+        return;
+    }
+    g_ctx.follow_up_until_ms = 0;
+    g_ctx.follow_up_until_atomic.store(0, std::memory_order_relaxed);
+    g_ctx.follow_up_total_ms.store(0, std::memory_order_relaxed);
+    g_ctx.follow_up_preroll.store(false);
+    if (!g_ctx.ws_connected.load()) close_audio_channel(false);
+    char idle_sub[112] = {};
+    format_idle_subtitle(idle_sub, sizeof(idle_sub));
+    set_state_and_notify(XiaozhiState::Idle, shown ? shown->text : idle_sub);
+    g_ctx.notice_until_ms = shown ? t + NOTICE_MS : 0;
 }
 
 void xiaozhi_worker_task(void* /*arg*/) {
@@ -1728,6 +1812,23 @@ void xiaozhi_worker_task(void* /*arg*/) {
                 g_ctx.pending_ptt_stop_after_hello = true;
             }
         }
+        if (bits & BIT_LOCAL_COMMAND) {
+            g_ctx.mic_streaming.store(false);
+            g_ctx.pre_roll_active.store(false);
+            g_ctx.pre_roll_draining.store(false);
+            g_ctx.closing_turn.store(false);
+            tx_ring_flush();
+            send_abort_message("done_locally");
+            AssistResult result = {};
+            assist_execute(&result);
+            play_result(result.ok);
+            end_answer(&result, result.end);
+        }
+        if (bits & BIT_CUT_ANSWER) {
+            ESP_LOGI(TAG, "The AI was reading code, cut off");
+            send_abort_message("code");
+            bits |= BIT_TTS_DONE;
+        }
         if (bits & BIT_CANCEL_TURN) {
             XiaozhiState cur = g_ctx.state.load();
             g_ctx.drop_reply.store(true);
@@ -1788,33 +1889,12 @@ void xiaozhi_worker_task(void* /*arg*/) {
                 ++wait_loops;
             }
             if (g_ctx.state.load() == XiaozhiState::Speaking) {
-                g_ctx.vad_speaking.store(false);
-                g_ctx.last_mic_energy_ms.store(0);
-                g_ctx.energy_streak_frames.store(0);
-                if (g_ctx.follow_up_sec > 0 && g_ctx.ws_connected.load()) {
-                    tx_ring_flush();
-                    g_ctx.follow_up_preroll.store(true);
-                    const int64_t t_now = now_ms();
-                    const int64_t total_ms = TTS_GUARD_MS + static_cast<int64_t>(g_ctx.follow_up_sec) * 1000LL;
-                    g_ctx.guard_until_ms.store(t_now + TTS_GUARD_MS);
-                    g_ctx.follow_up_until_ms = t_now + total_ms;
-                    g_ctx.follow_up_until_atomic.store(g_ctx.follow_up_until_ms, std::memory_order_relaxed);
-                    g_ctx.follow_up_total_ms.store(static_cast<uint32_t>(total_ms), std::memory_order_relaxed);
-                    set_state_and_notify(XiaozhiState::FollowUp, "Đang chờ bạn nói tiếp...");
-                } else if (g_ctx.ws_connected.load()) {
-                    g_ctx.guard_until_ms.store(now_ms() + TTS_GUARD_MS);
-                    g_ctx.follow_up_until_ms = 0;
-                    g_ctx.follow_up_until_atomic.store(0, std::memory_order_relaxed);
-                    g_ctx.follow_up_total_ms.store(0, std::memory_order_relaxed);
-                    g_ctx.follow_up_preroll.store(false);
-                    char idle_sub[112] = {};
-                    format_idle_subtitle(idle_sub, sizeof(idle_sub));
-                    set_state_and_notify(XiaozhiState::Idle, idle_sub);
-                } else {
-                    g_ctx.guard_until_ms.store(now_ms() + TTS_GUARD_MS);
-                    g_ctx.follow_up_preroll.store(false);
-                    close_audio_channel(true);
-                }
+                AssistResult light = {};
+                // The AI said nothing useful about the lamp, or promised too much
+                const bool tell = g_ctx.light_turn.exchange(false) && assist_finish_light(&light) &&
+                                  (!light.ok || !g_ctx.voiced.load());
+                if (tell) play_result(light.ok);
+                end_answer(tell ? &light : nullptr, assist_take_end());
             }
         }
 
@@ -1840,6 +1920,15 @@ void xiaozhi_worker_task(void* /*arg*/) {
                              crowded ? 1 : 0, static_cast<unsigned>(snap.noise_floor));
                     start_listening_turn(false, false);
                 }
+            }
+        }
+
+        if (g_ctx.notice_until_ms > 0 && now_ms() >= g_ctx.notice_until_ms) {
+            g_ctx.notice_until_ms = 0;
+            if (g_ctx.state.load() == XiaozhiState::Idle) {
+                char idle_sub[112] = {};
+                format_idle_subtitle(idle_sub, sizeof(idle_sub));
+                set_state_and_notify(XiaozhiState::Idle, idle_sub);
             }
         }
 
@@ -1973,6 +2062,18 @@ void xiaozhi_worker_task(void* /*arg*/) {
             char idle_sub[112] = {};
             format_idle_subtitle(idle_sub, sizeof(idle_sub));
             set_state_and_notify(XiaozhiState::Idle, idle_sub);
+        }
+
+        if (g_ctx.light_turn.load() && g_ctx.thinking_since_ms > 0 && g_ctx.state.load() == XiaozhiState::Thinking &&
+            (now_ms() - std::max(g_ctx.thinking_since_ms, g_ctx.last_rx_ms.load())) >= LIGHT_ANSWER_MS) {
+            g_ctx.light_turn.store(false);
+            g_ctx.drop_reply.store(true);
+            g_ctx.thinking_since_ms = 0;
+            send_abort_message("done_locally");
+            AssistResult light = {};
+            const bool tell = assist_finish_light(&light);
+            if (tell) play_result(light.ok);
+            end_answer(tell ? &light : nullptr, false);
         }
 
         // Tool calls and other traffic prove the session is alive, so they restart this timer.
@@ -2167,6 +2268,13 @@ void xiaozhi_set_hands_free(bool enabled) {
     }
 }
 bool xiaozhi_get_hands_free(void) { return g_ctx.hands_free.load(); }
+void xiaozhi_set_name_required(bool required) {
+    if (g_ctx.name_required.exchange(required) != required) {
+        ESP_LOGI(TAG, "Hands-free %s", required ? "answers to its name only" : "answers to everybody");
+        g_ctx.hands_free_shown = !hands_free_live();  // shows the other hint
+    }
+}
+bool xiaozhi_get_name_required(void) { return g_ctx.name_required.load(); }
 bool xiaozhi_is_hands_free_live(void) { return hands_free_live(); }
 
 void xiaozhi_toggle_chat(void) {

@@ -27,6 +27,10 @@ file(GLOB_RECURSE IOT_SRCS
     "iot/*.cc"
 )
 
+file(GLOB ASSIST_SRCS
+    "assist/*.cc"
+)
+
 set(UI_SRCS
     "ui_lcd/ui_lcd.cc"
     "ui_lcd/screen_eyes.cc"
@@ -34,12 +38,18 @@ set(UI_SRCS
     "ui_lcd/screen_dashboard.cc"
     "ui_lcd/screen_quick_drawer.cc"
     "ui_lcd/screen_door_alert.cc"
+    "ui_lcd/screen_music.cc"
+    "ui_lcd/screen_alarm.cc"
+    "ui_lcd/screen_phone.cc"
+    "ui_lcd/phone_apps.cc"
     "ui_lcd/screen_qr.cc"
     "ui_lcd/clock_font_112.c"
+    "ui_lcd/clock_font_70.c"
 )
 
 file(GLOB ASSET_SRCS
     "../../assets/*.c"
+    "../../taiji_pi_s3/main/ui/fonts/vn_30.c"
 )
 
 set(ALL_APP_SRCS
@@ -49,6 +59,7 @@ set(ALL_APP_SRCS
     ${NET_SRCS}
     ${XIAOZHI_SRCS}
     ${IOT_SRCS}
+    ${ASSIST_SRCS}
     ${UI_SRCS}
     ${ASSET_SRCS}
 )

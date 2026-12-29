@@ -1,5 +1,6 @@
 param(
-    [string]$Gxx = "C:\msys64\ucrt64\bin\g++.exe"
+    [string]$Gxx = "C:\msys64\ucrt64\bin\g++.exe",
+    [string]$Python = "py"
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,11 +13,11 @@ try {
         New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
     }
 
-    Write-Host "=== [1/4] Web UI Gzip & Budget Check ==="
+    Write-Host "=== [1/5] Web UI Gzip & Budget Check ==="
     py scripts/build_web_fs.py --verify-only
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "`n=== [2/4] Host C++ Compilation & Execution (g++ -std=c++17) ==="
+    Write-Host "`n=== [2/5] Host C++ Compilation & Execution (g++ -std=c++17) ==="
     if (-not (Test-Path $Gxx)) {
         Write-Error "g++ not found at $Gxx"
         exit 1
@@ -72,13 +73,24 @@ try {
     & $XzCamExe
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "`n=== [3/4] Static Security, MCP, REST Parity & NUC Hub Audit ==="
+    Write-Host "`n=== [3/5] Static Security, MCP, REST Parity & NUC Hub Audit ==="
     py tests/verify_security_parity.py
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     py tests/test_nuc_hub.py
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "`n=== [4/4] ESP-IDF & USB Hardware Environment Probe ==="
+    Write-Host "`n=== [4/5] Panel assistant & NUC Hub music ==="
+    & $Python -c "import pytest, fastapi, uvicorn, httpx"
+    if ($LASTEXITCODE -eq 0) {
+        & $Python tests/test_nuc_music.py
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & $Python -m pytest -q tests/panel_assist
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } else {
+        Write-Warning "SKIPPED: '$Python' needs pytest, httpx and the packages in nuc_hub/requirements.txt"
+    }
+
+    Write-Host "`n=== [5/5] ESP-IDF & USB Hardware Environment Probe ==="
     $idfCmd = Get-Command idf.py -ErrorAction SilentlyContinue
     if ($idfCmd) {
         Write-Host "idf.py found: $($idfCmd.Source)"

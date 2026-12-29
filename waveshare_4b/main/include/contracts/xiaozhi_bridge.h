@@ -127,6 +127,9 @@ void xiaozhi_set_focus_mode(bool enabled);
 // Hands-free: while idle, someone talking near the panel starts a turn without wake word or touch.
 void xiaozhi_set_hands_free(bool enabled);
 bool xiaozhi_get_hands_free(void);
+// Then such a turn only counts when it calls the panel by name or is a plain command (see assist_bridge.h).
+void xiaozhi_set_name_required(bool required);
+bool xiaozhi_get_name_required(void);
 bool xiaozhi_is_hands_free_live(void);  // enabled, and nothing (meeting mode, intercom, lost link) blocks it
 
 XiaozhiEmotion xiaozhi_parse_emotion(const char* name);

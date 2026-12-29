@@ -532,6 +532,8 @@ esp_err_t board_audio_play_tone(uint16_t freq_hz, uint32_t duration_ms) {
 }
 uint8_t board_audio_get_playback_level(void) { return ws4b_audio_get_playback_level(); }
 bool board_audio_is_playing(void) { return ws4b_audio_is_playing(); }
+size_t board_audio_queued_samples(void) { return ws4b_audio_queued_samples(); }
+void board_audio_set_background(bool background) { ws4b_audio_set_background(background); }
 
 esp_err_t board_relay_safe_init(int gpio_num, uint8_t /*active_level*/) {
     // Waveshare 4B controls door exclusively via NUC Hub; GPIO 2 is BSP_LCD_DATA3!

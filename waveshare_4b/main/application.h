@@ -31,6 +31,9 @@ public:
     void RequestSaveBrightness(uint8_t percent);
     void RequestSaveVolume(uint8_t percent);
     void SetHandsFree(bool enabled);
+    void SetNameRequired(bool required);
+    void SetPhoneMode(bool on);
+    void SaveSnakeBest(uint16_t score);
     void GetEffectiveDisplayAudio(uint8_t* out_brightness, uint8_t* out_volume) const;
     void RequestSaveLatchMode(bool enabled);
     void RequestSaveEyesStyle(uint8_t style);
@@ -63,6 +66,9 @@ private:
     int pending_save_latch_ = -1;
     int pending_save_eyes_style_ = -1;
     int pending_save_hands_free_ = -1;
+    int pending_save_name_required_ = -1;
+    int pending_save_phone_mode_ = -1;
+    int pending_save_snake_best_ = -1;
     bool initialized_ = false;
     bool tasks_started_ = false;
 };

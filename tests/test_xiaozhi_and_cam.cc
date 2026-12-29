@@ -385,7 +385,7 @@ bool test_atoms3r_face_store_and_grove_uart_proto(void) {
 
     proto.SendReady();
     CHECK(tx_lines.size() == 1);
-    CHECK(tx_lines[0] == "{\"evt\":\"ready\",\"fw\":\"2.0\",\"faces\":2}\n");
+    CHECK(tx_lines[0] == std::string("{\"evt\":\"ready\",\"fw\":\"") + atoms3r::kFirmwareVersion + "\",\"faces\":2}\n");
 
     tx_lines.clear();
     const std::string chunk1 = "{\"cmd\":\"pi";
@@ -395,7 +395,7 @@ bool test_atoms3r_face_store_and_grove_uart_proto(void) {
     proto.FeedBytes(reinterpret_cast<const uint8_t*>(chunk2.data()), chunk2.size());
 
     CHECK(tx_lines.size() == 4);
-    CHECK(tx_lines[0] == "{\"evt\":\"pong\",\"fw\":\"2.0\",\"faces\":2}\n");
+    CHECK(tx_lines[0] == std::string("{\"evt\":\"pong\",\"fw\":\"") + atoms3r::kFirmwareVersion + "\",\"faces\":2}\n");
     CHECK(tx_lines[1] == "{\"evt\":\"list_item\",\"id\":1,\"name\":\"Alice\"}\n");
     CHECK(tx_lines[2] == "{\"evt\":\"list_item\",\"id\":2,\"name\":\"Bob\"}\n");
     CHECK(tx_lines[3] == "{\"evt\":\"list_end\",\"count\":2}\n");

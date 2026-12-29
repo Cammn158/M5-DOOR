@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <string>
+
 #include "door_service.h"
 #include "esp_err.h"
 
@@ -24,6 +26,10 @@ esp_err_t nuc_hub_push_relay(const RelayConfig* cfg);
 esp_err_t nuc_hub_sync_once(void);
 void nuc_hub_request_sync_now(void);
 void nuc_hub_release_sync_socket(void);
+
+// Any other request (music, news). It shares the connection of the status sync, because internal RAM has no room for one
+// more encrypted connection: keep requests short. GET without a body. Returns the HTTP status, 0 = no answer.
+int nuc_hub_request(const char* path, const char* json_body, int timeout_ms, std::string* resp, size_t resp_limit);
 
 // Instant async queue handled by dedicated high-priority nuc_cmd task (never blocked by polling)
 esp_err_t nuc_hub_enqueue_desk_unlock(const char* actor);

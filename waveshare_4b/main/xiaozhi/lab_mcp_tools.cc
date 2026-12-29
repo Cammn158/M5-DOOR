@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "cJSON.h"
+#include "contracts/assist_bridge.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -434,6 +435,7 @@ cJSON* build_tools_list_result(const cJSON* id_item) {
         cJSON_AddItemToArray(tools, t);
     }
 
+    assist_add_tools(tools);
     cJSON_AddItemToObject(result, "tools", tools);
     cJSON_AddItemToObject(resp, "result", result);
     return resp;
@@ -457,6 +459,16 @@ cJSON* handle_tool_call(const cJSON* id_item, const cJSON* params) {
             if (g_cbs.on_tool_activity && tool) g_cbs.on_tool_activity(tool, false);
         }
     } activity_guard(name);
+
+    {
+        constexpr size_t ANSWER_CAP = 4096;
+        char* answer = static_cast<char*>(psram_alloc(ANSWER_CAP));
+        bool ok = false;
+        cJSON* res = answer && assist_call_tool(name, args, answer, ANSWER_CAP, &ok)
+                         ? make_tool_text_result(id_item, answer, !ok) : nullptr;
+        std::free(answer);
+        if (res) return res;
+    }
 
     if (std::strcmp(name, "lab.get_weather") == 0) {
         bool force = false;

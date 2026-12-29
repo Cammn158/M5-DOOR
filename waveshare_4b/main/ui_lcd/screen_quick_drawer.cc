@@ -68,7 +68,9 @@ void update_focus_button_ui() {
 void update_hands_free_button_ui() {
     if (!s_btn_hands || !s_lbl_hands) return;
     const bool on = xiaozhi_get_hands_free();
-    ui_set_text(s_lbl_hands, on ? LV_SYMBOL_AUDIO "\nTự nghe" : LV_SYMBOL_AUDIO "\nNghe: tắt");
+    ui_set_text(s_lbl_hands, !on                           ? LV_SYMBOL_AUDIO "\nNghe: tắt"
+                             : xiaozhi_get_name_required() ? LV_SYMBOL_AUDIO "\nGọi tên"
+                                                           : LV_SYMBOL_AUDIO "\nTự nghe");
     ui_set_bg(s_btn_hands, on ? 0x0F766E : 0x334155);
 }
 
@@ -128,6 +130,12 @@ void on_sheet_gesture(lv_event_t* e) {
         lv_indev_wait_release(lv_indev_get_act());
         screen_quick_drawer_hide();
     }
+}
+
+void on_phone_btn(lv_event_t* /*e*/) {
+    ui_lcd_note_user_touch();
+    ui_lcd_request_phone_mode(!ui_lcd_is_phone_mode());
+    screen_quick_drawer_hide();
 }
 
 void on_close_btn(lv_event_t* e) {
@@ -197,7 +205,10 @@ void on_focus_click(lv_event_t* e) {
 void on_hands_free_click(lv_event_t* e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     ui_lcd_note_user_touch();
-    ui_lcd_set_hands_free(!xiaozhi_get_hands_free());
+    // Answers to everybody -> only when called by name -> off
+    const bool on = xiaozhi_get_hands_free(), by_name = xiaozhi_get_name_required();
+    ui_lcd_set_name_required(on && !by_name);
+    ui_lcd_set_hands_free(!(on && by_name));
     update_hands_free_button_ui();
 }
 
@@ -329,6 +340,19 @@ void screen_quick_drawer_show(lv_obj_t* parent) {
     lv_label_set_text(title, "Điều khiển nhanh");
     lv_obj_set_style_text_color(title, lv_color_hex(0x94A3B8), 0);
     lv_obj_set_pos(title, 4, 8);
+
+    lv_obj_t* btn_phone = lv_btn_create(s_sheet);
+    lv_obj_set_size(btn_phone, 150, 32);
+    lv_obj_set_ext_click_area(btn_phone, 8);
+    lv_obj_align(btn_phone, LV_ALIGN_TOP_RIGHT, -64, 2);
+    lv_obj_set_style_bg_color(btn_phone, lv_color_hex(0x1D4ED8), 0);
+    lv_obj_set_style_radius(btn_phone, 8, 0);
+    lv_obj_set_style_pad_all(btn_phone, 0, 0);
+    lv_obj_set_style_shadow_width(btn_phone, 0, 0);
+    lv_obj_add_event_cb(btn_phone, on_phone_btn, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t* lp = lv_label_create(btn_phone);
+    lv_label_set_text(lp, ui_lcd_is_phone_mode() ? LV_SYMBOL_EYE_OPEN "  Trợ lý" : LV_SYMBOL_CALL "  Điện thoại");
+    lv_obj_center(lp);
 
     lv_obj_t* btn_close = lv_btn_create(s_sheet);
     lv_obj_set_size(btn_close, 48, 32);

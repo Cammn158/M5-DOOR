@@ -4,15 +4,19 @@
 #include <cstring>
 
 #include "application.h"
+#include "contracts/assist_bridge.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "lab_door/nuc_hub_client.h"
 #include "lvgl.h"
+#include "screen_alarm.h"
 #include "screen_clock.h"
 #include "screen_dashboard.h"
 #include "screen_door_alert.h"
 #include "screen_eyes.h"
+#include "screen_music.h"
+#include "screen_phone.h"
 #include "screen_qr.h"
 #include "screen_quick_drawer.h"
 #include "ui_lcd_internal.h"
@@ -23,6 +27,8 @@ enum class UiFace : uint8_t {
     Eyes = 0,
     Clock = 1,
     Dashboard = 2,
+    Music = 3,  // only reachable while there is music
+    Phone = 4,  // the home screen in phone mode, instead of the eyes
 };
 
 struct PendingUiUpdates {
@@ -61,6 +67,9 @@ struct PendingUiUpdates {
     bool dirty_night = false;
     bool night_active = false;
 
+    bool dirty_phone = false;
+    bool phone_mode = false;
+
     bool dirty_context_qr = false;
     bool dirty_qr_show = false;
     bool dirty_qr_hide = false;
@@ -80,6 +89,10 @@ PendingUiUpdates g_pending;
 lv_obj_t* g_eyes_scr = nullptr;
 lv_obj_t* g_clock_scr = nullptr;
 lv_obj_t* g_dash_scr = nullptr;
+lv_obj_t* g_music_scr = nullptr;
+lv_obj_t* g_phone_scr = nullptr;
+bool g_phone_mode = false;
+int g_snake_best = 0;
 UiFace g_cur_face = UiFace::Eyes;
 bool g_initialized = false;
 bool g_ai_auto_switched = false;
@@ -93,6 +106,13 @@ bool g_focus_active = false;
 uint32_t g_focus_rem_sec = 0;
 bool g_night_active = false;
 
+AssistView g_assist = {};
+bool g_music_on = false;          // there is something to show on the music face
+bool g_music_wanted = false;      // it just started: show it when the conversation is over
+UiFace g_music_return_face = UiFace::Eyes;
+XiaozhiState g_xz_state = XiaozhiState::Idle;
+uint32_t g_sync_count = 0;
+
 int64_t g_bell_edge_until_ms = 0;
 int64_t g_unlock_edge_until_ms = 0;
 int64_t g_denied_edge_until_ms = 0;
@@ -103,11 +123,16 @@ lv_obj_t* screen_for_face(UiFace face) {
     switch (face) {
         case UiFace::Clock:     return g_clock_scr;
         case UiFace::Dashboard: return g_dash_scr;
+        case UiFace::Music:     return g_music_scr;
+        case UiFace::Phone:     return g_phone_scr;
         default:                return g_eyes_scr;
     }
 }
 
+UiFace home_face() { return g_phone_mode ? UiFace::Phone : UiFace::Eyes; }
+
 void switch_to_face(UiFace target, lv_scr_load_anim_t anim, uint32_t anim_ms) {
+    if (target == UiFace::Music && !g_music_on) target = g_music_return_face;
     lv_obj_t* scr = screen_for_face(target);
     if (!scr) return;
     screen_quick_drawer_hide();
@@ -144,8 +169,40 @@ void open_context_qr_on_lvgl(void) {
     screen_qr_show(lv_scr_act(), ssid, pass, url);
 }
 
+// Music, alarms and reminders: shown on their own, whatever face is on.
+void sync_assist() {
+    assist_get_view(&g_assist);
+    screen_alarm_update(&g_assist);
+    const bool on = g_assist.music != AssistMusic::Off || g_assist.problem[0] != '\0';
+    if (on != g_music_on) {
+        g_music_on = on;
+        g_music_wanted = on;
+        if (!on && g_cur_face == UiFace::Music) switch_to_face(g_music_return_face, LV_SCR_LOAD_ANIM_FADE_IN, 180);
+    }
+    screen_music_update(&g_assist);
+    char next[sizeof(g_assist.next) + 32] = "";
+    if (g_assist.reminders > 1) {
+        std::snprintf(next, sizeof(next), LV_SYMBOL_BELL " %s (và %u nữa)", g_assist.next, static_cast<unsigned>(g_assist.reminders - 1));
+    } else if (g_assist.reminders == 1) {
+        std::snprintf(next, sizeof(next), LV_SYMBOL_BELL " %s", g_assist.next);
+    }
+    screen_clock_set_reminder(next);
+    screen_phone_sync(&g_assist);
+    if (g_music_wanted && g_xz_state == XiaozhiState::Idle && !screen_qr_is_open() && !screen_quick_drawer_is_open()) {
+        g_music_wanted = false;
+        const bool busy = g_cur_face == UiFace::Phone && screen_phone_is_busy();
+        if (g_cur_face != UiFace::Music && !busy) {
+            g_music_return_face = g_ai_auto_switched ? g_ai_return_face : g_cur_face;
+            if (g_music_return_face == UiFace::Music) g_music_return_face = home_face();
+            g_ai_auto_switched = false;
+            g_ai_return_at_ms = 0;
+            switch_to_face(UiFace::Music, LV_SCR_LOAD_ANIM_FADE_IN, 180);
+        }
+    }
+}
+
 void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
-    if (!g_ui_mtx || !g_eyes_scr || !g_clock_scr || !g_dash_scr) return;
+    if (!g_ui_mtx || !g_eyes_scr || !g_clock_scr || !g_dash_scr || !g_music_scr || !g_phone_scr) return;
 
     xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
     PendingUiUpdates snap = g_pending;
@@ -160,6 +217,7 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
     g_pending.dirty_show_clock = false;
     g_pending.dirty_focus = false;
     g_pending.dirty_night = false;
+    g_pending.dirty_phone = false;
     g_pending.dirty_context_qr = false;
     g_pending.dirty_qr_show = false;
     g_pending.dirty_qr_hide = false;
@@ -180,6 +238,14 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
         g_night_active = snap.night_active;
         screen_clock_refresh_indicators();
     }
+    if (snap.dirty_phone && snap.phone_mode != g_phone_mode) {
+        g_phone_mode = snap.phone_mode;
+        g_ai_auto_switched = false;
+        g_ai_return_at_ms = 0;
+        g_music_return_face = home_face();
+        screen_phone_home();
+        switch_to_face(home_face(), LV_SCR_LOAD_ANIM_FADE_IN, 180);
+    }
     if (snap.dirty_show_dash) {
         g_ai_auto_switched = false;
         g_ai_return_at_ms = 0;
@@ -194,7 +260,7 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
         g_ai_auto_switched = false;
         g_ai_return_at_ms = 0;
         g_ai_focus_suppress_until_ms = 0;
-        switch_to_face(UiFace::Eyes, LV_SCR_LOAD_ANIM_FADE_IN, 140);
+        switch_to_face(home_face(), LV_SCR_LOAD_ANIM_FADE_IN, 140);
     }
     if (snap.dirty_status) {
         if (snap.has_status) {
@@ -206,18 +272,21 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
         screen_eyes_update_status(st, bt);
         screen_clock_update_status(st, bt);
         screen_dashboard_update_status(st, bt);
+        screen_phone_update_status(st, bt);
         screen_quick_drawer_refresh_state();
     }
     if (snap.dirty_xz) {
+        g_xz_state = snap.xz_state;
         screen_eyes_set_state(snap.xz_state, snap.xz_sub);
         screen_clock_set_xiaozhi_state(snap.xz_state);
         screen_dashboard_set_xiaozhi_state(snap.xz_state, snap.xz_sub);
+        screen_phone_set_xiaozhi_state(snap.xz_state, snap.xz_sub);
 
         const bool ai_engaging = (snap.xz_state == XiaozhiState::Connecting ||
                                   snap.xz_state == XiaozhiState::Listening);
         if (ai_engaging) {
             g_ai_return_at_ms = 0;
-            if (g_cur_face != UiFace::Eyes && !screen_qr_is_open() && !screen_quick_drawer_is_open() &&
+            if (g_cur_face != UiFace::Eyes && g_cur_face != UiFace::Phone && !screen_qr_is_open() && !screen_quick_drawer_is_open() &&
                 now_ms() >= g_ai_focus_suppress_until_ms) {
                 g_ai_return_face = g_cur_face;
                 g_ai_auto_switched = true;
@@ -257,6 +326,7 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
         screen_quick_drawer_hide();
         screen_qr_show(lv_scr_act(), snap.qr_ssid, snap.qr_pass, snap.qr_url);
     }
+    if (++g_sync_count % 6 == 0) sync_assist();
     if (snap.dirty_alert) {
         ui_lcd_notify_door_event_edge(snap.alert_evt);
         screen_eyes_on_door_event(snap.alert_evt, snap.alert_actor, snap.alert_detail);
@@ -270,14 +340,18 @@ void ui_sync_timer_cb(lv_timer_t* /*timer*/) {
 void ui_lcd_nav_next(void) {
     g_ai_auto_switched = false;
     g_ai_return_at_ms = 0;
-    uint8_t idx = (static_cast<uint8_t>(g_cur_face) + 1U) % 3U;
+    if (g_phone_mode) return switch_to_face(UiFace::Phone, LV_SCR_LOAD_ANIM_MOVE_LEFT, 140);
+    const uint8_t faces = g_music_on ? 4U : 3U;
+    uint8_t idx = (static_cast<uint8_t>(g_cur_face) + 1U) % faces;
     switch_to_face(static_cast<UiFace>(idx), LV_SCR_LOAD_ANIM_MOVE_LEFT, 140);
 }
 
 void ui_lcd_nav_prev(void) {
     g_ai_auto_switched = false;
     g_ai_return_at_ms = 0;
-    uint8_t idx = (static_cast<uint8_t>(g_cur_face) + 2U) % 3U;
+    if (g_phone_mode) return switch_to_face(UiFace::Phone, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 140);
+    const uint8_t faces = g_music_on ? 4U : 3U;
+    uint8_t idx = (static_cast<uint8_t>(g_cur_face) + faces - 1U) % faces;
     switch_to_face(static_cast<UiFace>(idx), LV_SCR_LOAD_ANIM_MOVE_RIGHT, 140);
 }
 
@@ -339,10 +413,30 @@ AiPillLook ui_lcd_ai_pill_look(void) {
     return look;
 }
 
+bool ui_lcd_is_covered(void) {
+    return screen_quick_drawer_is_open() || screen_quick_drawer_is_dragging() || screen_qr_is_open() ||
+           screen_door_alert_is_open() || screen_alarm_is_open();
+}
+
+void ui_lcd_phone_go(PhoneLink where) {
+    const UiFace face = where == PhoneLink::Clock       ? UiFace::Clock
+                        : where == PhoneLink::Dashboard ? UiFace::Dashboard
+                        : where == PhoneLink::Music     ? UiFace::Music
+                                                        : UiFace::Eyes;
+    switch_to_face(face, LV_SCR_LOAD_ANIM_FADE_IN, 140);
+}
+
+bool ui_lcd_is_phone_mode(void) { return g_phone_mode; }
+void ui_lcd_request_phone_mode(bool on) { Application::GetInstance().SetPhoneMode(on); }
+int ui_lcd_get_snake_best(void) { return g_snake_best; }
+void ui_lcd_save_snake_best(uint16_t score) {
+    g_snake_best = score;
+    Application::GetInstance().SaveSnakeBest(score);
+}
+const AssistView* ui_lcd_get_assist(void) { return &g_assist; }
+
 bool ui_lcd_is_idle_frozen(void) {
-    if (screen_quick_drawer_is_open() || screen_quick_drawer_is_dragging()) return true;
-    if (screen_qr_is_open()) return true;
-    if (screen_door_alert_is_open()) return true;
+    if (ui_lcd_is_covered()) return true;
     if (nuc_hub_intercom_is_active()) return true;
     lv_indev_t* indev = lv_indev_get_next(nullptr);
     while (indev) {
@@ -376,6 +470,10 @@ void ui_lcd_request_save_volume(uint8_t percent) {
 
 void ui_lcd_set_hands_free(bool enabled) {
     Application::GetInstance().SetHandsFree(enabled);
+}
+
+void ui_lcd_set_name_required(bool required) {
+    Application::GetInstance().SetNameRequired(required);
 }
 
 void ui_lcd_request_toggle_focus_30m(void) {
@@ -488,7 +586,9 @@ esp_err_t ui_lcd_init(void) {
     g_eyes_scr = screen_eyes_create();
     g_clock_scr = screen_clock_create();
     g_dash_scr = screen_dashboard_create();
-    if (!g_eyes_scr || !g_clock_scr || !g_dash_scr) return ESP_FAIL;
+    g_music_scr = screen_music_create();
+    g_phone_scr = screen_phone_create();
+    if (!g_eyes_scr || !g_clock_scr || !g_dash_scr || !g_music_scr || !g_phone_scr) return ESP_FAIL;
 
     EyesConfig init_cfg = {};
     if (door_get_eyes_config(&init_cfg) != ESP_OK) {
@@ -606,6 +706,16 @@ void ui_lcd_set_night_mode(bool active) {
     g_pending.dirty_night = true;
     xSemaphoreGive(g_ui_mtx);
 }
+
+void ui_lcd_set_phone_mode(bool on) {
+    if (!g_initialized || !g_ui_mtx) return;
+    xSemaphoreTake(g_ui_mtx, portMAX_DELAY);
+    g_pending.phone_mode = on;
+    g_pending.dirty_phone = true;
+    xSemaphoreGive(g_ui_mtx);
+}
+
+void ui_lcd_set_snake_best(uint16_t score) { g_snake_best = score; }
 
 void ui_lcd_open_context_qr(void) {
     if (!g_initialized || !g_ui_mtx) return;

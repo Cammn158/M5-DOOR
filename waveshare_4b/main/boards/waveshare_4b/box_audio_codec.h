@@ -17,4 +17,6 @@ void ws4b_audio_flush_playback(void);
 esp_err_t ws4b_audio_play_chime(ChimeType chime);
 esp_err_t ws4b_audio_play_tone(uint16_t freq_hz, uint32_t duration_ms);
 uint8_t ws4b_audio_get_playback_level(void);
+size_t ws4b_audio_queued_samples(void);
+void ws4b_audio_set_background(bool background);
 bool ws4b_audio_is_playing(void);

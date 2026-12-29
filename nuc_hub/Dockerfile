@@ -18,7 +18,7 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py atom_bridge.py config.py voice_engine.py entrypoint.sh ./
+COPY app.py atom_bridge.py config.py music.py music_worker.py voice_engine.py entrypoint.sh ./
 COPY static/ ./static/
 COPY firmware/ ./firmware/
 

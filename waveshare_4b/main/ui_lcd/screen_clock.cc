@@ -27,6 +27,7 @@ lv_obj_t* s_badge_door = nullptr;
 lv_obj_t* s_lbl_door = nullptr;
 lv_obj_t* s_badge_mode = nullptr;
 lv_obj_t* s_lbl_mode = nullptr;
+lv_obj_t* s_lbl_reminder = nullptr;
 lv_obj_t* s_pill_wifi = nullptr;
 lv_obj_t* s_lbl_wifi = nullptr;
 lv_obj_t* s_pill_nuc = nullptr;
@@ -302,6 +303,15 @@ lv_obj_t* screen_clock_create(void) {
     lv_label_set_text(s_lbl_mode, "");
     lv_obj_center(s_lbl_mode);
 
+    // The next alarm or reminder
+    s_lbl_reminder = lv_label_create(s_root);
+    lv_label_set_text(s_lbl_reminder, "");
+    lv_obj_set_size(s_lbl_reminder, 440, 22);
+    lv_label_set_long_mode(s_lbl_reminder, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(s_lbl_reminder, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(s_lbl_reminder, lv_color_hex(0xFBBF24), 0);
+    lv_obj_align(s_lbl_reminder, LV_ALIGN_TOP_MID, 0, 344);
+
     // Subtle gesture hint
     lv_obj_t* hint = lv_label_create(s_root);
     lv_label_set_text(hint, "Vuốt ngang: Mắt AI • Cửa Lab  |  Vuốt lên: Nhanh");
@@ -319,6 +329,14 @@ lv_obj_t* screen_clock_create(void) {
     refresh_clock_from_rtc();
     s_tick_timer = lv_timer_create(clock_tick_cb, 200, nullptr);
     return s_root;
+}
+
+void screen_clock_set_reminder(const char* text) {
+    // LONG_DOT keeps the shortened text in the label, so compare with what was asked for.
+    static char shown[256] = "";
+    if (!s_lbl_reminder || std::strcmp(shown, text) == 0) return;
+    std::snprintf(shown, sizeof(shown), "%s", text);
+    lv_label_set_text(s_lbl_reminder, shown);
 }
 
 void screen_clock_update_status(const DoorStatus* status, const BatteryStatus* batt) {

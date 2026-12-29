@@ -5,6 +5,7 @@
 #include <ctime>
 
 #include "board_hal.h"
+#include "contracts/assist_bridge.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -24,6 +25,9 @@ namespace {
 constexpr const char* TAG = "app_4b";
 constexpr const char* NVS_NS_PANEL = "panel_ui";
 constexpr const char* NVS_KEY_HANDS_FREE = "hands_free";
+constexpr const char* NVS_KEY_NAME_REQUIRED = "need_name";
+constexpr const char* NVS_KEY_PHONE_MODE = "phone_mode";
+constexpr const char* NVS_KEY_SNAKE_BEST = "snake_best";
 constexpr uint32_t LVGL_LOOP_PERIOD_MS = 20;
 constexpr uint32_t STATUS_LOOP_PERIOD_MS = 1000;
 constexpr uint32_t DOOR_ALERT_DEFAULT_MS = 3000;
@@ -251,6 +255,10 @@ esp_err_t Application::Init() {
     if (nvs_open(NVS_NS_PANEL, NVS_READONLY, &nvs) == ESP_OK) {
         uint8_t on = 1;
         if (nvs_get_u8(nvs, NVS_KEY_HANDS_FREE, &on) == ESP_OK) xiaozhi_set_hands_free(on != 0);
+        if (nvs_get_u8(nvs, NVS_KEY_NAME_REQUIRED, &on) == ESP_OK) xiaozhi_set_name_required(on != 0);
+        if (nvs_get_u8(nvs, NVS_KEY_PHONE_MODE, &on) == ESP_OK) ui_lcd_set_phone_mode(on != 0);
+        uint16_t best = 0;
+        if (nvs_get_u16(nvs, NVS_KEY_SNAKE_BEST, &best) == ESP_OK) ui_lcd_set_snake_best(best);
         nvs_close(nvs);
     }
 
@@ -297,7 +305,7 @@ esp_err_t Application::StartTasks() {
     Tick1s();
 
     if (!s_lvgl_task) {
-        xTaskCreatePinnedToCoreWithCaps(lvgl_task_fn, "app_lvgl", 6144, nullptr, 2, &s_lvgl_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        xTaskCreatePinnedToCoreWithCaps(lvgl_task_fn, "app_lvgl", 8192, nullptr, 2, &s_lvgl_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
     if (!s_status_task) {
         xTaskCreatePinnedToCore(status_task_fn, "app_status", 6144, nullptr, 3, &s_status_task, 0);
@@ -409,6 +417,32 @@ void Application::SetHandsFree(bool enabled) {
     }
 }
 
+void Application::SetNameRequired(bool required) {
+    xiaozhi_set_name_required(required);
+    if (s_state_mtx) {
+        xSemaphoreTake(s_state_mtx, portMAX_DELAY);
+        pending_save_name_required_ = required ? 1 : 0;
+        xSemaphoreGive(s_state_mtx);
+    }
+}
+
+void Application::SetPhoneMode(bool on) {
+    ui_lcd_set_phone_mode(on);
+    if (s_state_mtx) {
+        xSemaphoreTake(s_state_mtx, portMAX_DELAY);
+        pending_save_phone_mode_ = on ? 1 : 0;
+        xSemaphoreGive(s_state_mtx);
+    }
+}
+
+void Application::SaveSnakeBest(uint16_t score) {
+    if (s_state_mtx) {
+        xSemaphoreTake(s_state_mtx, portMAX_DELAY);
+        pending_save_snake_best_ = score;
+        xSemaphoreGive(s_state_mtx);
+    }
+}
+
 void Application::RequestSaveEyesStyle(uint8_t style) {
     if (style > 4) return;
     if (s_state_mtx) {
@@ -494,6 +528,7 @@ bool Application::IsNightModeActive() const {
 
 void Application::OnDoorEvent(DoorUiEvent evt, const char* actor, const char* detail) {
     NotifyUserInteraction();
+    assist_on_door_event(evt);
     uint32_t dur = (evt == DoorUiEvent::DoorbellRung) ? DOOR_ALERT_BELL_MS : DOOR_ALERT_DEFAULT_MS;
     ui_lcd_show_door_alert(evt, actor, detail, dur);
 
@@ -618,6 +653,9 @@ void Application::Tick1s() {
     int save_latch = -1;
     int save_style = -1;
     int save_hands_free = -1;
+    int save_name_required = -1;
+    int save_phone_mode = -1;
+    int save_snake_best = -1;
     if (s_state_mtx) {
         xSemaphoreTake(s_state_mtx, portMAX_DELAY);
         save_b = pending_save_brightness_;
@@ -630,16 +668,32 @@ void Application::Tick1s() {
         pending_save_eyes_style_ = -1;
         save_hands_free = pending_save_hands_free_;
         pending_save_hands_free_ = -1;
+        save_name_required = pending_save_name_required_;
+        pending_save_name_required_ = -1;
+        save_phone_mode = pending_save_phone_mode_;
+        pending_save_phone_mode_ = -1;
+        save_snake_best = pending_save_snake_best_;
+        pending_save_snake_best_ = -1;
         xSemaphoreGive(s_state_mtx);
     }
     if (save_b >= 0 || save_v >= 0) {
         door_set_display_audio(save_b, save_v);
     }
-    if (save_hands_free >= 0) {
+    assist_tick_1s();
+    if (save_hands_free >= 0 || save_name_required >= 0 || save_phone_mode >= 0 || save_snake_best >= 0) {
         nvs_handle_t h = 0;
         esp_err_t err = nvs_open(NVS_NS_PANEL, NVS_READWRITE, &h);
         if (err == ESP_OK) {
-            err = nvs_set_u8(h, NVS_KEY_HANDS_FREE, static_cast<uint8_t>(save_hands_free));
+            if (save_hands_free >= 0) err = nvs_set_u8(h, NVS_KEY_HANDS_FREE, static_cast<uint8_t>(save_hands_free));
+            if (err == ESP_OK && save_name_required >= 0) {
+                err = nvs_set_u8(h, NVS_KEY_NAME_REQUIRED, static_cast<uint8_t>(save_name_required));
+            }
+            if (err == ESP_OK && save_phone_mode >= 0) {
+                err = nvs_set_u8(h, NVS_KEY_PHONE_MODE, static_cast<uint8_t>(save_phone_mode));
+            }
+            if (err == ESP_OK && save_snake_best >= 0) {
+                err = nvs_set_u16(h, NVS_KEY_SNAKE_BEST, static_cast<uint16_t>(save_snake_best));
+            }
             if (err == ESP_OK) err = nvs_commit(h);
             nvs_close(h);
         }

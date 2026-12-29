@@ -43,6 +43,8 @@ typedef struct {
     http_event_handle_cb event_handler;
     void* user_data;
     esp_err_t (*crt_bundle_attach)(void* conf);
+    int buffer_size;
+    int buffer_size_tx;
 } esp_http_client_config_t;
 
 typedef struct esp_http_client* esp_http_client_handle_t;

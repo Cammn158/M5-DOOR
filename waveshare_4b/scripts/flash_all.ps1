@@ -38,7 +38,7 @@ $argsList = @(
     "--flash_mode", "dio", "--flash_freq", "80m", "--flash_size", "16MB",
     "0x0000", $bootloader,
     "0x8000", $partitions,
-    "0xd000", $otadata,
+    "0xf000", $otadata,
     "0x20000", $firmware,
     "0x7E0000", $wwwFs
 )

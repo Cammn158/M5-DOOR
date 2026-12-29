@@ -531,7 +531,8 @@ void format_idle_subtitle(char* buf, size_t len) {
         return;
     }
     if (xiaozhi_is_hands_free_live()) {
-        std::snprintf(buf, len, "Cứ nói • Mình đang nghe nè");
+        std::snprintf(buf, len, xiaozhi_get_name_required() ? "Gọi \"Trung ơi\" rồi nói • Mình đang nghe"
+                                                            : "Cứ nói • Mình đang nghe nè");
         return;
     }
     if (!xiaozhi_is_wake_word_active()) {
@@ -598,6 +599,12 @@ const char* format_mcp_tool_label(const char* tool_name) {
     if (std::strcmp(tool_name, "panel.switch_screen") == 0) return LV_SYMBOL_EYE_OPEN " Đang chuyển màn hình...";
     if (std::strcmp(tool_name, "panel.set_focus_mode") == 0) return LV_SYMBOL_MUTE " Đang chỉnh chế độ Tập trung...";
     if (std::strcmp(tool_name, "panel.set_eyes_expression") == 0) return LV_SYMBOL_EYE_OPEN " Đang đổi biểu cảm mắt...";
+    if (std::strcmp(tool_name, "lab.get_news") == 0) return LV_SYMBOL_LIST " Đang đọc tin tức...";
+    if (std::strstr(tool_name, "reminder") != nullptr) return LV_SYMBOL_BELL " Đang xem lời nhắc...";
+    if (std::strncmp(tool_name, "panel.play_music", 16) == 0 || std::strcmp(tool_name, "panel.queue_song") == 0 ||
+        std::strcmp(tool_name, "panel.music_control") == 0 || std::strcmp(tool_name, "panel.now_playing") == 0) {
+        return LV_SYMBOL_AUDIO " Đang chỉnh nhạc...";
+    }
     return LV_SYMBOL_SETTINGS " Đang chạy công cụ Lab...";
 }
 
@@ -871,7 +878,7 @@ void update_contextual_hint(int64_t t_ms) {
         }
         return;
     }
-    uint8_t idx = static_cast<uint8_t>(((idle_elapsed - 15000LL) / 20000LL) % 4LL);
+    uint8_t idx = static_cast<uint8_t>(((idle_elapsed - 15000LL) / 20000LL) % 8LL);
     if (idx == s_last_hint_idx) return;
     s_last_hint_idx = idx;
     switch (idx) {
@@ -883,6 +890,18 @@ void update_contextual_hint(int64_t t_ms) {
             break;
         case 2:
             lv_label_set_text(s_lbl_hint, "Vuốt ngang: Đồng hồ & Cửa Lab");
+            break;
+        case 3:
+            lv_label_set_text(s_lbl_hint, "Nói \"mở bài Lạc Trôi\" để nghe nhạc YouTube");
+            break;
+        case 4:
+            lv_label_set_text(s_lbl_hint, "Nói \"nhắc tôi họp lúc 3 giờ chiều\"");
+            break;
+        case 5:
+            lv_label_set_text(s_lbl_hint, "Nói \"hẹn giờ 10 phút\" hoặc \"bật đèn màu xanh\"");
+            break;
+        case 6:
+            lv_label_set_text(s_lbl_hint, "Hỏi \"hôm nay có tin gì mới\" hoặc thời tiết");
             break;
         default: {
             char wake[48] = {};

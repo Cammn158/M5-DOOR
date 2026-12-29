@@ -2,6 +2,7 @@
 
 #include "application.h"
 #include "board_hal.h"
+#include "contracts/assist_bridge.h"
 #include "door_service.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -104,6 +105,11 @@ extern "C" void app_main(void) {
     EyesConfig eyes_cfg = {};
     if (door_get_eyes_config(&eyes_cfg) == ESP_OK) {
         ui_lcd_set_eyes_config(&eyes_cfg);
+    }
+
+    // Music, reminders and local voice commands; the panel works without them
+    if (esp_err_t assist_err = assist_init(); assist_err != ESP_OK) {
+        ESP_LOGE(TAG, "assist_init failed: %s", esp_err_to_name(assist_err));
     }
 
     // 10) Initialize Xiaozhi Full-Duplex + ESP-SR WakeNet9/AEC & apply saved config

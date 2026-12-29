@@ -67,6 +67,7 @@ struct DeskCmdMsg {
 
 struct HttpResponseBuf {
     std::string body;
+    size_t limit = MAX_HTTP_RESP_BYTES;
 };
 
 // Persistent Keep-Alive HTTP Client wrapper (reuses TCP/TLS socket -> 30-80ms LAN latency!)
@@ -103,8 +104,8 @@ esp_err_t http_event_cb(esp_http_client_event_t* evt) {
     if (!evt || !evt->user_data) return ESP_OK;
     if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data && evt->data_len > 0) {
         auto* buf = static_cast<HttpResponseBuf*>(evt->user_data);
-        if (buf->body.size() < MAX_HTTP_RESP_BYTES) {
-            size_t avail = MAX_HTTP_RESP_BYTES - buf->body.size();
+        if (buf->body.size() < buf->limit) {
+            size_t avail = buf->limit - buf->body.size();
             size_t to_copy = std::min(static_cast<size_t>(evt->data_len), avail);
             buf->body.append(static_cast<const char*>(evt->data), to_copy);
         }
@@ -215,7 +216,8 @@ esp_err_t perform_hub_http(PersistentHttpClient& pool,
                            const char* json_body,
                            int timeout_ms,
                            int* out_status,
-                           std::string* out_resp) {
+                           std::string* out_resp,
+                           size_t resp_limit = MAX_HTTP_RESP_BYTES) {
     if (out_status) *out_status = 0;
     if (out_resp) out_resp->clear();
 
@@ -231,8 +233,7 @@ esp_err_t perform_hub_http(PersistentHttpClient& pool,
     const bool is_https = (std::strncmp(full_url, "https://", 8) == 0);
     const int min_timeout = is_https ? (is_bg_sync ? HTTPS_BG_SYNC_TIMEOUT_MS : HTTPS_MIN_TIMEOUT_MS)
                                      : HTTP_MIN_TIMEOUT_MS;
-    const int eff_timeout = (is_bg_sync && is_https) ? HTTPS_BG_SYNC_TIMEOUT_MS
-                                                     : ((timeout_ms < min_timeout) ? min_timeout : timeout_ms);
+    const int eff_timeout = std::max(timeout_ms, min_timeout);
 
     pool.ensure_mtx();
     if (!pool.mtx) return ESP_ERR_NO_MEM;
@@ -281,10 +282,19 @@ esp_err_t perform_hub_http(PersistentHttpClient& pool,
         esp_http_client_set_post_field(pool.handle, json_body, static_cast<int>(std::strlen(json_body)));
     } else {
         esp_http_client_set_post_field(pool.handle, nullptr, 0);
+        // The client keeps this one from an earlier POST; the hub would then wait for a body that never comes.
+        esp_http_client_delete_header(pool.handle, "Content-Length");
     }
 
+    pool.resp_buf.limit = resp_limit;
+    if (out_resp) pool.resp_buf.body.swap(*out_resp);  // use the caller's memory: it may be large
     pool.resp_buf.body.clear();
+    const int64_t asked_us = esp_timer_get_time();
     esp_err_t err = esp_http_client_perform(pool.handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Hub connection failed after %d ms: %s", static_cast<int>((esp_timer_get_time() - asked_us) / 1000),
+                 esp_err_to_name(err));
+    }
     if (err != ESP_OK && !(is_bg_sync && xiaozhi_is_session_busy())) {
         // Stale keep-alive socket? Reset and retry once immediately (abort if Xiaozhi woke up)
         pool.reset_locked();
@@ -322,7 +332,7 @@ esp_err_t perform_hub_http(PersistentHttpClient& pool,
         pool.reset_locked();
     }
     if (out_status) *out_status = status;
-    if (out_resp) *out_resp = pool.resp_buf.body;
+    if (out_resp) out_resp->swap(pool.resp_buf.body);
     xSemaphoreGive(pool.mtx);
     return err;
 }
@@ -348,6 +358,7 @@ void nuc_cmd_task_fn(void* /*arg*/) {
 void nuc_sync_task_fn(void* /*arg*/) {
     ESP_LOGI(TAG, "NUC Hub status sync task started");
     int64_t last_poll_ms = 0;
+    UBaseType_t stack_left = UINT32_MAX;
     while (s_running) {
         vTaskDelay(pdMS_TO_TICKS(100));
         if (!nuc_hub_is_enabled()) continue;
@@ -359,6 +370,10 @@ void nuc_sync_task_fn(void* /*arg*/) {
             (now_ms - last_poll_ms) >= static_cast<int64_t>(SYNC_INTERVAL_MS)) {
             s_force_sync_now = false;
             nuc_hub_sync_once();
+            if (const UBaseType_t left = uxTaskGetStackHighWaterMark(nullptr); left < stack_left) {
+                stack_left = left;
+                ESP_LOGI(TAG, "nuc_sync stack: %u bytes never used", static_cast<unsigned>(left));
+            }
             last_poll_ms = esp_timer_get_time() / 1000LL;
         }
     }
@@ -372,7 +387,7 @@ void start_tasks_if_needed(void) {
         xTaskCreatePinnedToCore(nuc_cmd_task_fn, "nuc_cmd", 6144, nullptr, 5, &s_cmd_task, 0);
     }
     if (s_sync_task == nullptr) {
-        xTaskCreatePinnedToCore(nuc_sync_task_fn, "nuc_sync", 6144, nullptr, 3, &s_sync_task, 0);
+        xTaskCreatePinnedToCore(nuc_sync_task_fn, "nuc_sync", 8192, nullptr, 3, &s_sync_task, 0);
     }
 }
 
@@ -723,6 +738,14 @@ esp_err_t nuc_hub_sync_once(void) {
         }
     }
     return ESP_OK;
+}
+
+int nuc_hub_request(const char* path, const char* json_body, int timeout_ms, std::string* resp, size_t resp_limit) {
+    if (nuc_hub_intercom_is_active()) return 0;  // it needs the RAM of this connection
+    int status = 0;
+    perform_hub_http(s_sync_http, json_body ? HTTP_METHOD_POST : HTTP_METHOD_GET, path, json_body, timeout_ms, &status,
+                     resp, resp_limit);
+    return status;
 }
 
 void nuc_hub_request_sync_now(void) {

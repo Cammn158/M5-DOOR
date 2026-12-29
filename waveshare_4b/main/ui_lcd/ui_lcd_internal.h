@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "contracts/assist_bridge.h"
 #include "door_service.h"
 #include "lvgl.h"
 #include "xiaozhi_bridge.h"
@@ -126,14 +127,25 @@ bool ui_lcd_unlock_from_panel(void);
 // Outside opening hours or in lockdown the unlock button must be held, not tapped.
 bool ui_lcd_unlock_needs_hold(void);
 
+// Phone mode (screen_phone.h): its menu also leads to the panel's other faces; a swipe there comes back.
+enum class PhoneLink : uint8_t { Eyes, Clock, Dashboard, Music };
+void ui_lcd_phone_go(PhoneLink where);
+bool ui_lcd_is_phone_mode(void);
+void ui_lcd_request_phone_mode(bool on);
+int ui_lcd_get_snake_best(void);
+void ui_lcd_save_snake_best(uint16_t score);
+const AssistView* ui_lcd_get_assist(void);  // music and reminders, at most a quarter of a second old
+
 // Idle & state queries (LVGL task)
 bool ui_lcd_is_idle_frozen(void);
+bool ui_lcd_is_covered(void);  // by the drawer, an alert, an alarm...
 void ui_lcd_note_user_touch(void);
 void ui_lcd_note_manual_brightness(uint8_t percent);
 void ui_lcd_request_save_brightness(uint8_t percent);
 void ui_lcd_request_save_volume(uint8_t percent);
 void ui_lcd_request_toggle_focus_30m(void);
 void ui_lcd_set_hands_free(bool enabled);
+void ui_lcd_set_name_required(bool required);
 // Current values, including changes made by voice or not yet written to flash.
 void ui_lcd_get_display_audio(uint8_t* out_brightness, uint8_t* out_volume);
 bool ui_lcd_get_focus_state(uint32_t* out_rem_sec);

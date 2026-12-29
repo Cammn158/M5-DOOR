@@ -75,6 +75,10 @@ esp_err_t board_audio_play_tone(uint16_t freq_hz, uint32_t duration_ms);
 uint8_t board_audio_get_playback_level(void);
 // True while playback buffer is actively outputting audio
 bool board_audio_is_playing(void);
+// Samples written but not yet sent to the speaker
+size_t board_audio_queued_samples(void);
+// What is being streamed is music: chimes play in between instead of waiting for its end
+void board_audio_set_background(bool background);
 
 // Relay stubs (Waveshare 4B controls door via NUC Hub; optional local GPIO if configured)
 esp_err_t board_relay_safe_init(int gpio_num, uint8_t active_level);

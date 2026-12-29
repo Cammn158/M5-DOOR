@@ -4,8 +4,10 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 #include "board_config.h"
+#include "speaker_sound.h"
 #include "driver/i2s_std.h"
 #include "driver/i2s_tdm.h"
 #include "es7210_adc.h"
@@ -66,8 +68,27 @@ size_t s_ring_count = 0;
 bool s_prebuffering = true;
 
 std::atomic<uint8_t> s_playback_level{0};
+SpeakerSound s_sound;                  // only for the playback task
+std::atomic<float> s_ceiling{32000};  // see set_ceiling()
+
+// Half volume is already well audible across a room; the codec's own straight line from -50 dB is not.
+constexpr esp_codec_dev_vol_map_t kVolumeCurve[] = {{0, -50}, {30, -24}, {60, -11}, {100, 0}};
+constexpr float kDacGainDb = 3.6f;  // hw_gain below: 5 V / 3.3 V
+
+float volume_db(int percent) {
+    for (size_t i = 1; i < std::size(kVolumeCurve); ++i) {
+        const auto &a = kVolumeCurve[i - 1], &b = kVolumeCurve[i];
+        if (percent <= b.vol) return a.db_value + (b.db_value - a.db_value) * (percent - a.vol) / (b.vol - a.vol);
+    }
+    return 0;
+}
 std::atomic<bool> s_is_playing{false};
 std::atomic<bool> s_flush_req{false};
+std::atomic<bool> s_background{false};  // music: chimes may cut in
+
+void update_ceiling() {
+    s_ceiling.store(32000 * std::min(1.0f, std::pow(10.0f, -(volume_db(s_volume) + kDacGainDb) / 20)));
+}
 
 size_t ring_write_locked(const int16_t* src, size_t n) {
     size_t free_space = kRingCapacity - s_ring_count;
@@ -216,8 +237,9 @@ void audio_playback_task(void* /*arg*/) {
 
         // Handle queued chimes promptly when not actively streaming TTS (or between chunks)
         ChimeReq creq{};
-        if (!was_streaming && s_chime_q && xQueueReceive(s_chime_q, &creq, 0) == pdTRUE) {
+        if ((!was_streaming || s_background.load()) && s_chime_q && xQueueReceive(s_chime_q, &creq, 0) == pdTRUE) {
             execute_chime(creq);
+            was_streaming = false;  // the music fades back in
             continue;
         }
 
@@ -245,20 +267,9 @@ void audio_playback_task(void* /*arg*/) {
         xSemaphoreGive(s_ring_mtx);
 
         if (got > 0) {
-            constexpr float kTtsSoftGain = 1.2f;
-            constexpr float kSoftKnee = 24000.0f;
-            constexpr float kSoftRange = 32767.0f - kSoftKnee;
-            for (size_t i = 0; i < got; ++i) {
-                float s = static_cast<float>(chunk[i]) * kTtsSoftGain;
-                if (s > kSoftKnee) {
-                    float over = s - kSoftKnee;
-                    s = kSoftKnee + (kSoftRange * over) / (over + kSoftRange);
-                } else if (s < -kSoftKnee) {
-                    float over = -s - kSoftKnee;
-                    s = -(kSoftKnee + (kSoftRange * over) / (over + kSoftRange));
-                }
-                chunk[i] = static_cast<int16_t>(std::clamp(s, -32768.0f, 32767.0f));
-            }
+            if (!was_streaming) s_sound.reset();
+            s_sound.set_ceiling(s_ceiling.load());
+            s_sound.process(chunk, got);
             if (!was_streaming) {
                 // Smooth 16ms fade-in to eliminate click/pop
                 size_t fn = std::min(got, kFadeSamples);
@@ -439,7 +450,10 @@ esp_err_t ws4b_audio_init(i2c_master_bus_handle_t i2c_bus) {
     vol_curve.vol_map = vol_map;
     vol_curve.count = static_cast<int>(sizeof(vol_map) / sizeof(vol_map[0]));
     ESP_ERROR_CHECK(esp_codec_dev_set_vol_curve(s_output_dev, &vol_curve));
+    esp_codec_dev_vol_curve_t curve = {const_cast<esp_codec_dev_vol_map_t*>(kVolumeCurve), static_cast<int>(std::size(kVolumeCurve))};
+    ESP_ERROR_CHECK(esp_codec_dev_set_vol_curve(s_output_dev, &curve));
     ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(s_output_dev, s_volume));
+    update_ceiling();
 
     esp_codec_dev_sample_info_t in_fs = {};
     in_fs.bits_per_sample = 16;
@@ -470,7 +484,9 @@ esp_err_t ws4b_audio_set_mode(AudioMode /*mode*/) {
 
 esp_err_t ws4b_audio_set_volume(uint8_t percent) {
     if (percent > 100) percent = 100;
+    if (percent != s_volume) ESP_LOGI(TAG, "Volume %u %%", percent);
     s_volume = percent;
+    update_ceiling();
     if (s_initialized && s_output_dev) {
         return esp_codec_dev_set_out_vol(s_output_dev, s_volume);
     }
@@ -621,6 +637,16 @@ esp_err_t ws4b_audio_play_tone(uint16_t freq_hz, uint32_t duration_ms) {
     req.duration_ms = duration_ms;
     xQueueSend(s_chime_q, &req, 0);
     return ESP_OK;
+}
+
+void ws4b_audio_set_background(bool background) { s_background.store(background); }
+
+size_t ws4b_audio_queued_samples(void) {
+    if (!s_ring_mtx) return 0;
+    xSemaphoreTake(s_ring_mtx, portMAX_DELAY);
+    const size_t queued = s_ring_count;
+    xSemaphoreGive(s_ring_mtx);
+    return queued;
 }
 
 uint8_t ws4b_audio_get_playback_level(void) {

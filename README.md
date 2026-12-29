@@ -80,10 +80,13 @@ py scripts/build_web_fs.py
   - Nhập URL LAN của NUC (VD `http://192.168.1.50:8080`)
   - Nhập `Device Token` khớp với NUC (`aclab-m5-sync-2026`) → **Lưu NUC Hub**.
 
+### D. Nạp panel để bàn Waveshare 4B (`waveshare_4b/`)
+Trợ lý giọng nói, nhạc YouTube, báo thức, chuông cửa: xem [waveshare_4b/README.md](waveshare_4b/README.md).
+
 ---
 
 ## 3. Kiểm thử tự động
 ```powershell
 .\tests\run_all.ps1
 ```
-Chạy đủ: kiểm tra gzip Web UI (< 40KB), test C++ `door_sec` + `xiaozhi_and_cam`, kiểm toán bảo mật tĩnh Xiaozhi & REST parity, và test `nuc_hub` (`HubStore` + `AtomSerialBridge`).
+Chạy đủ: kiểm tra gzip Web UI (< 40KB), test C++ `door_sec` + `xiaozhi_and_cam`, kiểm toán bảo mật tĩnh Xiaozhi & REST parity, test `nuc_hub` (`HubStore` + `AtomSerialBridge` + nhạc) và test trợ lý của panel.

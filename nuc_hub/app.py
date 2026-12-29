@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from atom_bridge import AtomSerialBridge
 from config import HubStore
+from music import Music, News
 from voice_engine import VoiceEngine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -25,6 +26,8 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 COOKIE_NAME = "door_hub_sid"
 
 store = HubStore()
+music = Music()
+news = News()
 
 
 def _on_atom_event(evt: dict[str, Any]) -> None:
@@ -87,6 +90,7 @@ async def lifespan(_app: FastAPI):
     voice.start()
     bridge.start()
     yield
+    await music.stop()
     bridge.stop()
     voice.stop()
 
@@ -594,6 +598,62 @@ def api_admin_audio_chime(body: ChimeRequest, door_hub_sid: str | None = Cookie(
     _require_admin(door_hub_sid)
     ok = bridge.play_chime(body.kind)
     return {"ok": ok}
+
+
+class MusicFindBody(BaseModel):
+    query: str = ""
+    played: list[str] = []
+
+
+@app.post("/api/device/music/find")
+async def device_music_find(body: MusicFindBody, x_device_token: str | None = Header(None)) -> dict[str, Any]:
+    """Start looking for a song; without a query, for one related to the last of those played."""
+    _require_device(x_device_token)
+    try:
+        return music.find(body.query, body.played).info()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@app.get("/api/device/music/{track}")
+async def device_music_info(track: str, wait: float = 0, x_device_token: str | None = Header(None)) -> dict[str, Any]:
+    _require_device(x_device_token)
+    found = music.get(track)
+    if not found:
+        raise HTTPException(status_code=404, detail="Bài này không còn trên NUC")
+    await found.wait(min(max(wait, 0), 10))
+    return found.info()
+
+
+@app.get("/api/device/music/{track}/pcm")
+async def device_music_pcm(track: str, start: int = 0, count: int = 32000,
+                           x_device_token: str | None = Header(None)) -> Response:
+    """At most `count` samples from sample `start` on: 16 kHz mono PCM16. 202 = not there yet, 204 = the song is over."""
+    _require_device(x_device_token)
+    found = music.get(track)
+    if not found or start < 0 or found.state == "failed" or not found.has(2 * start):
+        raise HTTPException(status_code=404, detail="Bài này không còn trên NUC")
+    sound = await found.sound(2 * start, 2 * min(max(count, 1), 160000), wait=1)
+    if not sound:
+        return Response(status_code=204 if sound is None else 202)
+    return Response(sound, media_type="application/octet-stream")
+
+
+@app.post("/api/device/music/{track}/stop")
+async def device_music_stop(track: str, x_device_token: str | None = Header(None)) -> dict[str, Any]:
+    _require_device(x_device_token)
+    music.drop(track)
+    return {"ok": True}
+
+
+@app.get("/api/device/news")
+async def device_news(x_device_token: str | None = Header(None)) -> dict[str, Any]:
+    _require_device(x_device_token)
+    try:
+        return {"ok": True, "text": await news.text()}
+    except (OSError, ValueError, SyntaxError) as exc:  # no network, or not the XML we expect
+        logger.warning("News: %r", exc)
+        raise HTTPException(status_code=502, detail="Không lấy được tin tức, có thể do mạng") from None
 
 
 @app.get("/api/device/doorbell.pcm")

@@ -19,6 +19,8 @@ void ui_lcd_show_eyes(void);
 void ui_lcd_show_clock(void);
 void ui_lcd_set_focus_mode(bool active, uint32_t remaining_sec);
 void ui_lcd_set_night_mode(bool active);
+void ui_lcd_set_phone_mode(bool on);  // the phone's menu is the home screen instead of the eyes
+void ui_lcd_set_snake_best(uint16_t score);
 void ui_lcd_open_context_qr(void);
 void ui_lcd_show_qr(const char* ssid, const char* pass, const char* url);
 void ui_lcd_hide_qr(void);
