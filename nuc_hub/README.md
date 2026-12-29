@@ -74,6 +74,17 @@ cd nuc_hub
 
 ---
 
+## Nhạc và tin tức cho panel để bàn
+Panel không tự chạy được `yt-dlp` và `ffmpeg`, nên hub tìm bài trên YouTube, giải mã rồi gửi tiếng (PCM 16 kHz) qua mạng LAN.
+Không lưu file nào. Image Docker đã có sẵn mọi thứ; chạy bằng Python thì cài thêm `ffmpeg` và `deno`.
+
+- Hub đang chạy bản cũ thì phải cập nhật: `docker compose pull && docker compose up -d` (hoặc `up -d --build`).
+- YouTube hay thay đổi. Tự nhiên không mở được bài nào thì build lại image để lấy `yt-dlp` mới: `docker compose build --no-cache`.
+- API (cần `X-Device-Token`): `POST /api/device/music/find`, `GET /api/device/music/{track}?wait=`,
+  `GET /api/device/music/{track}/pcm?start=&count=`, `POST /api/device/music/{track}/stop`, `GET /api/device/news`.
+
+---
+
 ## Thông tin mặc định lần chạy đầu
 - **Admin Web (`/admin`):** `admin` / `aclab2026` *(đổi ngay ở Tab 3)*
 - **Device Token đồng bộ M5:** `aclab-m5-sync-2026` *(dán vào M5 Core2 `/admin` kèm URL LAN của NUC, VD `http://192.168.1.50:8080`)*
