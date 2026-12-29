@@ -67,7 +67,7 @@ constexpr int64_t RELINK_AFTER_ERROR_MS = 4000LL;      // keep the error readabl
 constexpr int64_t RELINK_STABLE_MS = 20000LL;          // a session this old counts as healthy
 constexpr int64_t RELINK_BACKOFF_MS[] = {2000, 5000, 10000, 20000, 40000, 60000};
 constexpr uint8_t RELINK_OFFLINE_FAILS = 3;            // shown as offline from this many failures
-constexpr size_t RELINK_MIN_FREE_INT = 50000U;
+constexpr size_t RELINK_MIN_FREE_INT = RELINK_MIN_FREE_INTERNAL;
 constexpr int64_t REPLY_SILENCE_TIMEOUT_MS = 45000LL;  // no data this long while speaking = dead session
 constexpr int64_t MIN_LISTEN_HOLD_MS = 650LL;
 constexpr int64_t HANGOVER_SHORT_MS = 500LL;

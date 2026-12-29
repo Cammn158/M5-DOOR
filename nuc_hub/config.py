@@ -21,8 +21,6 @@ CONFIG_PATH = DATA_DIR / "config.json"
 LOG_PATH = DATA_DIR / "access_log.jsonl"
 
 DEFAULT_ADMIN_USER = "admin"
-DEFAULT_ADMIN_PASS = "aclab2026"
-DEFAULT_DEVICE_TOKEN = "aclab-m5-sync-2026"
 LOG_MAX_ENTRIES = 200
 SESSION_TTL_SEC = 12 * 3600
 SAFE_ATOM_GPIOS = (1, 2, 5, 6, 7, 8, 38, 39)
@@ -57,17 +55,25 @@ def _valid_hhmm(val: int) -> bool:
     return 0 <= hh <= 23 and 0 <= mm <= 59
 
 
-def default_config() -> dict[str, Any]:
+def _first_secret(env_name: str, min_len: int) -> tuple[str, bool]:
+    """The value set in the environment, else a random one. Second item: was it made up here?"""
+    value = os.environ.get(env_name, "").strip()
+    if min_len <= len(value) <= 63:
+        return value, False
+    return secrets.token_urlsafe(12), True
+
+
+def default_config(admin_pass: str, device_token: str) -> dict[str, Any]:
     admin_salt = _new_salt()
     return {
         "admin_user": DEFAULT_ADMIN_USER,
         "admin_salt": admin_salt,
-        "admin_hash": _hash_secret(DEFAULT_ADMIN_PASS, admin_salt),
+        "admin_hash": _hash_secret(admin_pass, admin_salt),
         "must_change_admin_pass": True,
         "pin_configured": False,
         "pin_salt": "",
         "pin_hash": "",
-        "device_token": os.environ.get("DOOR_DEVICE_TOKEN", DEFAULT_DEVICE_TOKEN),
+        "device_token": device_token,
         "tz_offset_min": int(os.environ.get("DOOR_TZ_OFFSET_MIN", "420")),
         "lockdown": False,
         "schedule": _default_schedule(),
@@ -117,20 +123,35 @@ class HubStore:
         self._last_event: dict[str, Any] | None = None
 
     def _load_or_init(self) -> dict[str, Any]:
+        loaded: dict[str, Any] = {}
         if self._config_path.is_file():
             try:
-                loaded = json.loads(self._config_path.read_text(encoding="utf-8"))
-                base = default_config()
-                for k, v in loaded.items():
-                    if isinstance(v, dict) and isinstance(base.get(k), dict):
-                        base[k].update(v)
-                    else:
-                        base[k] = v
-                return base
+                loaded = dict(json.loads(self._config_path.read_text(encoding="utf-8")))
             except Exception:
-                pass
-        cfg = default_config()
-        self._write_config_locked(cfg)
+                loaded = {}
+        # No password is written in the code: whatever the file lacks is made here, once, and saved.
+        new_admin = not (loaded.get("admin_hash") and loaded.get("admin_salt"))
+        new_token = not loaded.get("device_token")
+        if new_admin:
+            for key in ("admin_salt", "admin_hash", "must_change_admin_pass"):
+                loaded.pop(key, None)
+        if new_token:
+            loaded.pop("device_token", None)
+        admin_pass, admin_random = _first_secret("DOOR_ADMIN_PASS", 6)
+        device_token, token_random = _first_secret("DOOR_DEVICE_TOKEN", 8)
+        cfg = default_config(admin_pass, device_token)
+        for k, v in loaded.items():
+            if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+                cfg[k].update(v)
+            else:
+                cfg[k] = v
+        if new_admin or new_token:
+            self._write_config_locked(cfg)
+        if new_admin:
+            shown = admin_pass if admin_random else "(DOOR_ADMIN_PASS)"
+            print(f"[door-hub] First admin login: {cfg['admin_user']} / {shown} - change it in /admin", flush=True)
+        if new_token and token_random:
+            print("[door-hub] New device token made: see it in /admin, security tab", flush=True)
         return cfg
 
     def _write_config_locked(self, cfg: dict[str, Any]) -> None:

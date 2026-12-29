@@ -3,11 +3,16 @@
 
 from __future__ import annotations
 
+import io
+import json
+import os
 import struct
 import sys
 import tempfile
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "nuc_hub"))
@@ -18,7 +23,8 @@ from config import HubStore  # noqa: E402
 
 def test_hub_store_policy_and_auth() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        st = HubStore(Path(tmp) / "cfg.json", Path(tmp) / "log.jsonl")
+        with mock.patch.dict(os.environ, {"DOOR_ADMIN_PASS": "first-pass"}):
+            st = HubStore(Path(tmp) / "cfg.json", Path(tmp) / "log.jsonl")
         pol = st.build_atom_policy_cmd()
         assert pol["cmd"] == "set_policy"
         assert pol["relay_gpio"] == 2, f"Expected Grove Yellow GPIO 2, got {pol['relay_gpio']}"
@@ -49,7 +55,7 @@ def test_hub_store_policy_and_auth() -> None:
         assert st.verify_pin("2468") == (True, "ok")
         assert st.verify_pin("0000") == (False, "ok")
 
-        sid, lock_sec, must_chg = st.admin_login("admin", "aclab2026", "10.0.0.1")
+        sid, lock_sec, must_chg = st.admin_login("admin", "first-pass", "10.0.0.1")
         assert sid and lock_sec == 0 and must_chg is True
         assert st.validate_session(sid) == "admin"
         st.logout_session(sid)
@@ -76,6 +82,47 @@ def test_hub_store_policy_and_auth() -> None:
         assert cmd2["dwell_ms"] == 500
         assert cmd2["min_face_pct"] == 60
         assert cmd2["require_frontal"] is True
+
+
+def test_first_passwords_are_random_and_kept() -> None:
+    def start(folder: str) -> tuple[HubStore, str]:
+        out = io.StringIO()
+        with mock.patch.dict(os.environ), redirect_stdout(out):
+            os.environ.pop("DOOR_ADMIN_PASS", None)
+            os.environ["DOOR_DEVICE_TOKEN"] = ""  # what docker compose passes when .env leaves it empty
+            store = HubStore(Path(folder) / "cfg.json", Path(folder) / "log.jsonl")
+        return store, out.getvalue()
+
+    def password_in(log: str) -> str:
+        return log.split("First admin login: admin / ")[1].split(" ")[0]
+
+    with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+        a, log_a = start(one)
+        b, log_b = start(two)
+        assert password_in(log_a) != password_in(log_b)
+        token = a.get_config()["device_token"]
+        assert len(token) >= 16 and token != b.get_config()["device_token"]
+        assert token not in log_a, "the device token stays out of the log"
+        assert a.admin_login("admin", password_in(log_a), "10.0.0.1")[2] is True
+        assert a.admin_login("admin", password_in(log_b), "10.0.0.2")[0] is None
+
+        # A hub already in use keeps its own password, token and settings
+        a.set_admin_password("my-own-pass")
+        a.update_relay(1, 0, 5000)
+        before = a.get_config()
+        again, log = start(one)
+        assert log == "" and again.get_config() == before
+        assert again.admin_login("admin", "my-own-pass", "10.0.0.1")[2] is False
+
+        # Passwords removed from the file: new ones are made and saved, the settings stay
+        cfg = Path(one) / "cfg.json"
+        kept = {k: v for k, v in before.items() if k not in ("admin_salt", "admin_hash", "device_token")}
+        cfg.write_text(json.dumps(kept), encoding="utf-8")
+        fresh, log = start(one)
+        assert fresh.admin_login("admin", password_in(log), "10.0.0.1")[2] is True
+        assert fresh.get_config()["relay"] == before["relay"]
+        assert fresh.get_config()["device_token"] not in ("", token)
+        assert start(one)[1] == "", "made once, then kept"
 
 
 def test_atom_bridge_stream_parser() -> None:
@@ -132,6 +179,7 @@ def test_atom_bridge_write_error_closes_serial() -> None:
 
 if __name__ == "__main__":
     test_hub_store_policy_and_auth()
+    test_first_passwords_are_random_and_kept()
     test_atom_bridge_stream_parser()
     test_atom_bridge_write_error_closes_serial()
     print("[PASS] test_nuc_hub.py: HubStore policy/auth & AtomSerialBridge tests OK")

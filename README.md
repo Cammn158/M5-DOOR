@@ -64,7 +64,7 @@ pio run -t upload
   cd nuc_hub
   .\scripts\run_nuc_hub.ps1 -Port 8080 -EnableFunnel
   ```
-- Đăng nhập quản trị tại `https://<link-funnel>/admin` (hoặc `http://<IP-NUC>:8080/admin`) với mặc định `admin` / `aclab2026`, cài mã PIN thành viên, đăng ký khuôn mặt, chỉnh lịch giờ T2–CN và kiểm tra `Device Token` (`aclab-m5-sync-2026`).
+- Đăng nhập quản trị tại `https://<link-funnel>/admin` (hoặc `http://<IP-NUC>:8080/admin`) bằng tài khoản `admin` và mật khẩu ban đầu mà Hub in ra log ở lần chạy đầu (đổi ngay), cài mã PIN thành viên, đăng ký khuôn mặt, chỉnh lịch giờ T2–CN và lấy `Device Token` cho M5.
 
 ### C. Nạp firmware & Web UI cho M5Stack Core2 (`main/` + `web_ui/`)
 ```powershell
@@ -78,7 +78,7 @@ py scripts/build_web_fs.py
 - Vào `/admin` của M5 Core2 → **Tab 2 (Cửa & Lịch)** → mục **Kết nối NUC Hub & AtomS3R-Cam**:
   - Bật **Chế độ NUC Hub**
   - Nhập URL LAN của NUC (VD `http://192.168.1.50:8080`)
-  - Nhập `Device Token` khớp với NUC (`aclab-m5-sync-2026`) → **Lưu NUC Hub**.
+  - Nhập `Device Token` lấy ở trang `/admin` của NUC → **Lưu NUC Hub**.
 
 ### D. Nạp panel để bàn Waveshare 4B (`waveshare_4b/`)
 Trợ lý giọng nói, nhạc YouTube, báo thức, chuông cửa: xem [waveshare_4b/README.md](waveshare_4b/README.md).

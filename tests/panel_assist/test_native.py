@@ -32,7 +32,7 @@ uvicorn.run(server, host="127.0.0.1", port={port}, log_level="warning")
 
 
 def start_hub(tmp_path, port):
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "DOOR_DATA_DIR": str(tmp_path)}
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "DOOR_HUB_DATA_DIR": str(tmp_path)}
     code = HUB.format(hub=str(ROOT / "nuc_hub"), songs=str(HERE / "fake_songs.py"), port=port)
     hub = subprocess.Popen([sys.executable, "-c", code], env=env, cwd=tmp_path)
     import urllib.error

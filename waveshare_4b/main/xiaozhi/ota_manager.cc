@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "device_identity.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -25,6 +26,7 @@ constexpr const char* TAG = "ota_mgr";
 constexpr const char* DEFAULT_OTA_BASE = "https://aclab-3.tail700392.ts.net";
 constexpr const char* NVS_NS_OTA = "xz_ota";
 constexpr const char* NVS_KEY_CLIENT_ID = "client_id";
+constexpr const char* NVS_KEY_DEVICE_ID = "device_id";
 constexpr size_t UUID_STR_LEN = 36;
 constexpr size_t MAX_OTA_RESP_BYTES = 4096;
 
@@ -130,7 +132,7 @@ esp_err_t perform_ota_request(const char* url,
     esp_http_client_set_header(client, "Client-Id", client_id);
     esp_http_client_set_header(client, "Activation-Version", "1");
     esp_http_client_set_header(client, "Accept-Language", "vi-VN");
-    esp_http_client_set_header(client, "User-Agent", "waveshare-4b-panel/2.0.0");
+    esp_http_client_set_header(client, "User-Agent", DEVICE_USER_AGENT);
     esp_http_client_set_post_field(client, body, (int)strlen(body));
 
     esp_err_t err = esp_http_client_perform(client);
@@ -144,6 +146,15 @@ esp_err_t perform_ota_request(const char* url,
 extern "C" void ota_get_device_id(char* out_mac, size_t len) {
     if (out_mac == nullptr || len == 0) {
         return;
+    }
+    nvs_handle_t h = 0;
+    if (nvs_open(NVS_NS_OTA, NVS_READONLY, &h) == ESP_OK) {
+        size_t size = len;
+        const esp_err_t err = nvs_get_str(h, NVS_KEY_DEVICE_ID, out_mac, &size);
+        nvs_close(h);
+        if (err == ESP_OK && size == sizeof("02:00:00:00:00:00")) {
+            return;  // taken over from an earlier firmware, so that the server still knows the device
+        }
     }
     uint8_t mac[6] = {};
     if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
@@ -286,16 +297,16 @@ extern "C" esp_err_t ota_fetch_metadata(const char* ota_url,
     cJSON_AddNumberToObject(req, "version", 2);
     cJSON_AddStringToObject(req, "language", "vi-VN");
     cJSON_AddNumberToObject(req, "flash_size", flash_size);
-    cJSON_AddStringToObject(req, "chip_model_name", "esp32s3");
+    cJSON_AddStringToObject(req, "chip_model_name", DEVICE_CHIP);
     cJSON_AddStringToObject(req, "mac_address", device_id);
     cJSON_AddStringToObject(req, "uuid", client_id);
     cJSON* app = cJSON_CreateObject();
-    cJSON_AddStringToObject(app, "name", "door_waveshare_4b");
+    cJSON_AddStringToObject(app, "name", DEVICE_APP);
     cJSON_AddStringToObject(app, "version", "2.0.0");
     cJSON_AddItemToObject(req, "application", app);
     cJSON* board = cJSON_CreateObject();
-    cJSON_AddStringToObject(board, "type", "waveshare-s3-touch-lcd-4b");
-    cJSON_AddStringToObject(board, "name", "waveshare-s3-touch-lcd-4b");
+    cJSON_AddStringToObject(board, "type", DEVICE_BOARD);
+    cJSON_AddStringToObject(board, "name", DEVICE_BOARD);
     cJSON_AddStringToObject(board, "mac", device_id);
     cJSON_AddItemToObject(req, "board", board);
     char* body = cJSON_PrintUnformatted(req);

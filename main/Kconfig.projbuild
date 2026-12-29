@@ -41,10 +41,4 @@ menu "Door_M5 Lab Smart Door Configuration"
         help
             Default SoftAP SSID broadcast on first boot or after recovery reset.
 
-    config DEFAULT_AP_SETUP_PASS
-        string "Default Wi-Fi SoftAP Setup Password"
-        default "12345678"
-        help
-            Default SoftAP password (minimum 8 characters for WPA2).
-
 endmenu

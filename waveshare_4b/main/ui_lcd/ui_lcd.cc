@@ -153,7 +153,7 @@ void open_context_qr_on_lvgl(void) {
     DoorStatus st = g_has_cached_status ? g_cached_status : door_get_status();
 
     const char* ssid = wcfg.ap_ssid[0] ? wcfg.ap_ssid : DEFAULT_AP_SETUP_SSID;
-    const char* pass = wcfg.ap_pass[0] ? wcfg.ap_pass : DEFAULT_AP_SETUP_PASS;
+    const char* pass = wcfg.ap_pass;
     char url[64] = {};
     if (st.sta_connected && st.sta_ip[0] != '\0') {
         std::snprintf(url, sizeof(url), "http://%s/admin", st.sta_ip);
@@ -370,9 +370,9 @@ bool ui_lcd_unlock_needs_hold(void) {
 }
 
 bool ui_lcd_unlock_from_panel(void) {
-    esp_err_t err = door_desk_unlock_async("panel_4b");
+    esp_err_t err = door_desk_unlock_async(DEVICE_ACTOR);
     if (err == ESP_OK) return true;
-    ui_lcd_show_door_alert(DoorUiEvent::UnlockDenied, "Panel 4B",
+    ui_lcd_show_door_alert(DoorUiEvent::UnlockDenied, DEVICE_LABEL,
                            err == ESP_ERR_TIMEOUT ? "Đang xử lý lệnh trước, thử lại sau giây lát"
                                                   : "Không gửi được lệnh mở cửa",
                            2000);

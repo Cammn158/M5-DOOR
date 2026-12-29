@@ -840,7 +840,7 @@ extern "C" bool lab_mcp_handle_rpc(const char* rpc_json, char* out_json, size_t 
         cJSON_AddItemToObject(caps, "tools", cJSON_CreateObject());
         cJSON_AddItemToObject(res, "capabilities", caps);
         cJSON* info = cJSON_CreateObject();
-        cJSON_AddStringToObject(info, "name", "aclab-panel-4b");
+        cJSON_AddStringToObject(info, "name", DEVICE_MCP_NAME);
         cJSON_AddStringToObject(info, "version", "2.1.0");
         cJSON_AddItemToObject(res, "serverInfo", info);
         cJSON_AddItemToObject(resp, "result", res);

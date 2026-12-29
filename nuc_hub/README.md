@@ -41,7 +41,7 @@ tailscale funnel status
 ```bash
 cd nuc_hub
 cp .env.example .env
-# (Chỉnh sửa .env nếu muốn đổi DOOR_DEVICE_TOKEN hoặc cổng)
+# (Chỉnh sửa .env nếu muốn tự đặt DOOR_ADMIN_PASS, DOOR_DEVICE_TOKEN hoặc cổng)
 
 # A. Nếu NUC đã cài Tailscale trên máy chủ (đơn giản nhất):
 docker compose up -d --build
@@ -88,6 +88,6 @@ Không lưu file nào. Image Docker đã có sẵn mọi thứ; chạy bằng Py
 ---
 
 ## Thông tin mặc định lần chạy đầu
-- **Admin Web (`/admin`):** `admin` / `aclab2026` *(đổi ngay ở Tab 3)*
-- **Device Token đồng bộ M5:** `aclab-m5-sync-2026` *(dán vào M5 Core2 `/admin` kèm URL LAN của NUC, VD `http://192.168.1.50:8080`)*
-- **Biến môi trường tùy chọn:** `DOOR_HUB_PORT` (mặc định `8080`), `ATOM_PORT` (`auto` hoặc `/dev/ttyACM0` / `COM5`), `DOOR_TZ_OFFSET_MIN` (`420` = UTC+7).
+- **Admin Web (`/admin`):** tài khoản `admin`, mật khẩu ngẫu nhiên in ra log một lần khi Hub tạo cấu hình: `docker compose logs | grep "First admin login"` *(đổi ngay ở Tab 3)*
+- **Device Token đồng bộ M5:** chuỗi ngẫu nhiên, xem ở `/admin` Tab 3 *(dán vào M5 Core2 `/admin` kèm URL LAN của NUC, VD `http://192.168.1.50:8080`)*
+- **Biến môi trường tùy chọn:** `DOOR_ADMIN_PASS` (từ 6 ký tự) và `DOOR_DEVICE_TOKEN` (từ 8 ký tự), chỉ dùng ở lần chạy đầu; `DOOR_HUB_PORT` (mặc định `8080`), `ATOM_PORT` (`auto` hoặc `/dev/ttyACM0` / `COM5`), `DOOR_TZ_OFFSET_MIN` (`420` = UTC+7).

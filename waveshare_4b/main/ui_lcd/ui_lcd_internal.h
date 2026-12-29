@@ -32,7 +32,7 @@ inline lv_obj_t* ui_make_page_dots(lv_obj_t* parent, int active, uint32_t on_hex
     lv_obj_t* box = lv_obj_create(parent);
     lv_obj_remove_style_all(box);
     lv_obj_set_size(box, 52, 6);
-    lv_obj_set_pos(box, 214, 469);
+    lv_obj_set_pos(box, (UI_LCD_W - 52) / 2, UI_LCD_H - 11);
     lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_coord_t x = 0;
     for (int i = 0; i < 3; ++i) {
@@ -81,10 +81,10 @@ struct AmbientEdge {
             lv_obj_add_flag(s, LV_OBJ_FLAG_HIDDEN);
             return s;
         };
-        top = make_strip(0, 0, 480, 3);
-        bot = make_strip(0, 477, 480, 3);
-        left = make_strip(0, 3, 3, 474);
-        right = make_strip(477, 3, 3, 474);
+        top = make_strip(0, 0, UI_LCD_W, 3);
+        bot = make_strip(0, UI_LCD_H - 3, UI_LCD_W, 3);
+        left = make_strip(0, 3, 3, UI_LCD_H - 6);
+        right = make_strip(UI_LCD_W - 3, 3, 3, UI_LCD_H - 6);
         last_color = 0xFFFFFFFFU;
         last_opa = LV_OPA_TRANSP;
         visible = false;

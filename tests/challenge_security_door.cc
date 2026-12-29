@@ -44,6 +44,13 @@ int g_failures = 0;
     }                                                                                 \
   } while (0)
 
+// After a reset the admin password is the random hotspot password.
+std::string first_admin_pass() {
+  WifiConfig wifi{};
+  door_get_wifi_config(&wifi);
+  return wifi.ap_pass;
+}
+
 void reset_system_clean() {
   host_stub_reset_all();
   stub_set_time_us(10000000LL);  // 10s monotonic
@@ -100,7 +107,7 @@ void probe_auth_and_rate_limits() {
   char sid[64]{};
   bool must_change = false;
   uint32_t admin_lock = 999;
-  err = door_admin_login("admin", "aclab2026", "192.168.4.2", sid, sizeof(sid), &admin_lock, &must_change);
+  err = door_admin_login("admin", first_admin_pass().c_str(), "192.168.4.2", sid, sizeof(sid), &admin_lock, &must_change);
   CHECK(err == ESP_OK && std::strlen(sid) == 32 && must_change == true,
         "Admin login succeeds while Member PIN bucket is locked");
 
@@ -122,7 +129,7 @@ void probe_auth_and_rate_limits() {
   err = door_admin_login("admin", "wrongpass", "192.168.4.2", sid, sizeof(sid), &admin_lock, nullptr);
   CHECK(err == ESP_ERR_INVALID_STATE && admin_lock == 300, "5th wrong admin login locks admin bucket");
 
-  err = door_admin_login("admin", "aclab2026", "192.168.4.2", sid, sizeof(sid), &admin_lock, nullptr);
+  err = door_admin_login("admin", first_admin_pass().c_str(), "192.168.4.2", sid, sizeof(sid), &admin_lock, nullptr);
   CHECK(err == ESP_ERR_INVALID_STATE && admin_lock == 300, "6th admin login with RIGHT password blocked");
 
   err = door_unlock_with_pin("2468", "192.168.4.2", &lock_sec);
@@ -134,7 +141,7 @@ void probe_cookie_edge_cases() {
   reset_system_clean();
   char sid[64]{};
   uint32_t lock_sec = 0;
-  CHECK(door_admin_login("admin", "aclab2026", "192.168.4.2", sid, sizeof(sid), &lock_sec, nullptr) == ESP_OK,
+  CHECK(door_admin_login("admin", first_admin_pass().c_str(), "192.168.4.2", sid, sizeof(sid), &lock_sec, nullptr) == ESP_OK,
         "Admin login for cookie tests");
   std::string valid_sid(sid);
 
@@ -168,7 +175,7 @@ void probe_cookie_edge_cases() {
   CHECK(!door_admin_validate_session(("sid=" + valid_sid).c_str()), "Session expired at 900s");
 
   // Fresh login + logout invalidation
-  CHECK(door_admin_login("admin", "aclab2026", "192.168.4.2", sid, sizeof(sid), &lock_sec, nullptr) == ESP_OK,
+  CHECK(door_admin_login("admin", first_admin_pass().c_str(), "192.168.4.2", sid, sizeof(sid), &lock_sec, nullptr) == ESP_OK,
         "Re-login");
   std::string sid2(sid);
   CHECK(door_admin_validate_session(("sid=" + sid2).c_str()), "New session valid");
@@ -473,7 +480,7 @@ void probe_concurrency_and_log_ring() {
   // 2. Concurrent auth, session validation, face UART processing, and logging
   char sid[64]{};
   uint32_t lock_sec = 0;
-  CHECK(door_admin_login("admin", "aclab2026", "10.0.0.1", sid, sizeof(sid), &lock_sec, nullptr) == ESP_OK,
+  CHECK(door_admin_login("admin", first_admin_pass().c_str(), "10.0.0.1", sid, sizeof(sid), &lock_sec, nullptr) == ESP_OK,
         "Admin login before concurrent probe");
   std::string valid_cookie = std::string("sid=") + sid;
 

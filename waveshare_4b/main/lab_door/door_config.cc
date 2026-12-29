@@ -40,6 +40,7 @@ constexpr uint32_t DOOR_CFG_VERSION = 3;
 
 constexpr int DEFAULT_RELAY_GPIO = -1;
 constexpr uint8_t DEFAULT_RELAY_ACTIVE_LEVEL = 1;
+constexpr size_t FIRST_PASS_LEN = 10;
 constexpr const char* DEFAULT_XIAOZHI_BASE = "https://aclab-3.tail700392.ts.net";
 
 struct PersistedDoorConfig {
@@ -126,7 +127,7 @@ void init_wifi_defaults(WifiConfig& wifi) {
     std::memset(&wifi, 0, sizeof(wifi));
     wifi.sta_enabled = false;
     copy_trunc(wifi.ap_ssid, sizeof(wifi.ap_ssid), DEFAULT_AP_SETUP_SSID);
-    copy_trunc(wifi.ap_pass, sizeof(wifi.ap_pass), DEFAULT_AP_SETUP_PASS);
+    door_auth_random_password(wifi.ap_pass, FIRST_PASS_LEN + 1);
     wifi.ap_mode = 2;  // OfflineFallback
 }
 
@@ -258,7 +259,8 @@ void init_defaults(DoorConfig& cfg) {
     cfg.pin_salt[0] = '\0';
 
     copy_trunc(cfg.admin_user, sizeof(cfg.admin_user), DEFAULT_ADMIN_USER);
-    door_auth_hash_secret(DEFAULT_ADMIN_PASS, cfg.admin_salt, cfg.admin_hash);
+    // The first admin password is the hotspot password, which the QR screen shows.
+    door_auth_hash_secret(cfg.wifi.ap_pass, cfg.admin_salt, cfg.admin_hash);
     cfg.must_change_admin_pass = true;
 }
 
@@ -352,7 +354,8 @@ void sanitize_loaded_cfg(DoorConfig& cfg) {
     }
     if (cfg.admin_user[0] == '\0' || cfg.admin_hash[0] == '\0' || cfg.admin_salt[0] == '\0') {
         copy_trunc(cfg.admin_user, sizeof(cfg.admin_user), DEFAULT_ADMIN_USER);
-        door_auth_hash_secret(DEFAULT_ADMIN_PASS, cfg.admin_salt, cfg.admin_hash);
+        if (cfg.wifi.ap_pass[0] == '\0') door_auth_random_password(cfg.wifi.ap_pass, FIRST_PASS_LEN + 1);
+        door_auth_hash_secret(cfg.wifi.ap_pass, cfg.admin_salt, cfg.admin_hash);
         cfg.must_change_admin_pass = true;
     }
 }
@@ -1573,7 +1576,7 @@ esp_err_t door_reset_admin_and_wifi(void) {
     }
     init_wifi_defaults(s_cfg.wifi);
     copy_trunc(s_cfg.admin_user, sizeof(s_cfg.admin_user), DEFAULT_ADMIN_USER);
-    door_auth_hash_secret(DEFAULT_ADMIN_PASS, s_cfg.admin_salt, s_cfg.admin_hash);
+    door_auth_hash_secret(s_cfg.wifi.ap_pass, s_cfg.admin_salt, s_cfg.admin_hash);
     s_cfg.must_change_admin_pass = true;
     esp_err_t err = save_cfg_to_nvs_locked(s_cfg);
     xSemaphoreGive(s_cfg_mutex);

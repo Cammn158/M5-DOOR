@@ -52,7 +52,7 @@ void on_qr_click(lv_event_t* e) {
     DoorStatus st = s_has_cached_status ? s_cached_status : door_get_status();
 
     const char* ssid = wcfg.ap_ssid[0] ? wcfg.ap_ssid : DEFAULT_AP_SETUP_SSID;
-    const char* pass = wcfg.ap_pass[0] ? wcfg.ap_pass : DEFAULT_AP_SETUP_PASS;
+    const char* pass = wcfg.ap_pass;
     char url[64] = {};
     if (st.ap_ip[0] != '\0') {
         // When SoftAP is active (AP+STA or fallback), QR connects phones straight to the door hotspot

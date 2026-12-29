@@ -42,7 +42,6 @@ constexpr const char* NVS_NS_CFG = "door_cfg";
 constexpr const char* NVS_KEY_HUB = "hub_v1";
 constexpr uint32_t HUB_CFG_MAGIC = 0x4E554348U;
 constexpr uint32_t HUB_CFG_VERSION = 1;
-constexpr const char* DEFAULT_HUB_TOKEN = "aclab-m5-sync-2026";
 constexpr size_t MAX_HTTP_RESP_BYTES = 4096;
 constexpr uint32_t SYNC_INTERVAL_MS = 20000;
 constexpr int HTTPS_MIN_TIMEOUT_MS = 6000;
@@ -175,7 +174,6 @@ void set_default_hub_cfg(HubConfig& cfg) {
     std::memset(&cfg, 0, sizeof(cfg));
     cfg.enabled = false;
     cfg.url[0] = '\0';
-    copy_trunc(cfg.token, sizeof(cfg.token), DEFAULT_HUB_TOKEN);
 }
 
 esp_err_t load_hub_cfg_locked(HubConfig& out) {
@@ -343,7 +341,7 @@ void nuc_cmd_task_fn(void* /*arg*/) {
     while (s_running) {
         DeskCmdMsg msg{};
         if (s_cmd_q && xQueueReceive(s_cmd_q, &msg, pdMS_TO_TICKS(200)) == pdTRUE) {
-            const char* who = msg.actor[0] ? msg.actor : "panel_4b";
+            const char* who = msg.actor[0] ? msg.actor : DEVICE_ACTOR;
             if (msg.kind == DeskCmdKind::Unlock) {
                 door_desk_unlock(who);
             } else {
@@ -518,7 +516,7 @@ esp_err_t nuc_hub_set_config(const HubConfig* in) {
 esp_err_t nuc_hub_unlock(const char* actor, uint32_t pulse_ms) {
     cJSON* req = cJSON_CreateObject();
     if (!req) return ESP_ERR_NO_MEM;
-    cJSON_AddStringToObject(req, "actor", (actor && actor[0]) ? actor : "panel_4b");
+    cJSON_AddStringToObject(req, "actor", (actor && actor[0]) ? actor : DEVICE_ACTOR);
     cJSON_AddNumberToObject(req, "pulse_ms", static_cast<double>(pulse_ms));
     char* body = cJSON_PrintUnformatted(req);
     cJSON_Delete(req);
@@ -762,7 +760,7 @@ esp_err_t nuc_hub_enqueue_desk_unlock(const char* actor) {
     if (!s_cmd_q) return door_desk_unlock(actor);
     DeskCmdMsg msg{};
     msg.kind = DeskCmdKind::Unlock;
-    copy_trunc(msg.actor, sizeof(msg.actor), (actor && actor[0]) ? actor : "panel_4b");
+    copy_trunc(msg.actor, sizeof(msg.actor), (actor && actor[0]) ? actor : DEVICE_ACTOR);
     return (xQueueSend(s_cmd_q, &msg, 0) == pdTRUE) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
@@ -772,7 +770,7 @@ esp_err_t nuc_hub_enqueue_desk_lock(const char* actor) {
     if (!s_cmd_q) return door_lock_now(actor, "Manual lock");
     DeskCmdMsg msg{};
     msg.kind = DeskCmdKind::Lock;
-    copy_trunc(msg.actor, sizeof(msg.actor), (actor && actor[0]) ? actor : "panel_4b");
+    copy_trunc(msg.actor, sizeof(msg.actor), (actor && actor[0]) ? actor : DEVICE_ACTOR);
     return (xQueueSend(s_cmd_q, &msg, 0) == pdTRUE) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 

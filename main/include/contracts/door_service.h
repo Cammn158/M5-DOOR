@@ -26,9 +26,7 @@ inline constexpr float FACE_MIN_CONFIDENCE = 0.58f;
 inline constexpr size_t LOG_MAX_ENTRIES = 100;
 
 inline constexpr const char* DEFAULT_AP_SETUP_SSID = "ACLAB-Door-Setup";
-inline constexpr const char* DEFAULT_AP_SETUP_PASS = "12345678";
 inline constexpr const char* DEFAULT_ADMIN_USER = "admin";
-inline constexpr const char* DEFAULT_ADMIN_PASS = "aclab2026";
 
 inline constexpr esp_err_t ERR_PIN_NOT_SET = -0x1001;
 

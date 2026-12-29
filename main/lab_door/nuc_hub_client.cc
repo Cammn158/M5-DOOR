@@ -34,7 +34,6 @@ constexpr const char* NVS_NS_CFG = "door_cfg";
 constexpr const char* NVS_KEY_HUB = "hub_v1";
 constexpr uint32_t HUB_CFG_MAGIC = 0x4E554348U;  // "NUCH"
 constexpr uint32_t HUB_CFG_VERSION = 1;
-constexpr const char* DEFAULT_HUB_TOKEN = "aclab-m5-sync-2026";
 constexpr size_t MAX_HTTP_RESP_BYTES = 4096;
 constexpr uint32_t SYNC_INTERVAL_MS = 4000;
 constexpr int HTTPS_MIN_TIMEOUT_MS = 8000;
@@ -117,7 +116,6 @@ void set_default_hub_cfg(HubConfig& cfg) {
     std::memset(&cfg, 0, sizeof(cfg));
     cfg.enabled = false;
     cfg.url[0] = '\0';
-    copy_trunc(cfg.token, sizeof(cfg.token), DEFAULT_HUB_TOKEN);
 }
 
 esp_err_t load_hub_cfg_locked(HubConfig& out) {

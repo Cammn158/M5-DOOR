@@ -320,7 +320,7 @@ void on_latch_banner_click(lv_event_t* e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     bump_activity();
     ui_lcd_note_user_touch();
-    door_desk_lock_async("panel_4b");
+    door_desk_lock_async(DEVICE_ACTOR);
 }
 
 void on_back_eyes(lv_event_t* e) {
@@ -358,7 +358,7 @@ void on_lock_click(lv_event_t* e) {
     bump_activity();
     ui_lcd_note_user_touch();
     s_unlock_countdown_until_ms = 0;
-    door_desk_lock_async("panel_4b");
+    door_desk_lock_async(DEVICE_ACTOR);
     sync_unlock_button_visual();
 }
 

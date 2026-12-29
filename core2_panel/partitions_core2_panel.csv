@@ -1,0 +1,12 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# nvs_old is where the Arduino firmware kept its settings; they are read once (legacy_settings.cc) and never written.
+nvs_old,  data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+phy_init, data, phy,     0x10000,  0x1000,
+nvs,      data, nvs,     0x11000,  0xF000,
+ota_0,    app,  ota_0,   0x20000,  0x3E0000,
+ota_1,    app,  ota_1,   0x400000, 0x3E0000,
+www_fs,   data, littlefs,0x7E0000, 0x120000,
+data_fs,  data, littlefs,0x900000, 0x100000,
+# Mapped into memory as a whole, and the ESP32 has 4 MB of addresses for that and the constants of the program
+model,    data, spiffs,  0xA00000, 0x180000,

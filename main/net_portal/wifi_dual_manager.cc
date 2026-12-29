@@ -158,8 +158,10 @@ esp_err_t apply_wifi_config_locked(const WifiConfig* cfg) {
 
     if (s_cfg.ap_ssid[0] == '\0') {
         copy_str(s_cfg.ap_ssid, sizeof(s_cfg.ap_ssid), DEFAULT_AP_SETUP_SSID);
-        if (s_cfg.ap_pass[0] == '\0') {
-            copy_str(s_cfg.ap_pass, sizeof(s_cfg.ap_pass), DEFAULT_AP_SETUP_PASS);
+        if (s_cfg.ap_pass[0] == '\0') {  // the saved hotspot password, never an open hotspot
+            WifiConfig saved = {};
+            door_get_wifi_config(&saved);
+            copy_str(s_cfg.ap_pass, sizeof(s_cfg.ap_pass), saved.ap_pass);
         }
     }
 

@@ -31,6 +31,13 @@ std::string g_test_log_path;
         }                                                                                        \
     } while (0)
 
+// After a reset the admin password is the random hotspot password.
+std::string first_admin_pass(void) {
+    WifiConfig wifi{};
+    door_get_wifi_config(&wifi);
+    return wifi.ap_pass;
+}
+
 void setup_clean_door_service(void) {
     face_access_deinit();
     host_stub_uart_push_rx_line("");
@@ -110,7 +117,7 @@ bool test_separate_pin_and_admin_rate_limits(void) {
     // Admin login bucket MUST remain independent and succeed immediately
     char sid[64]{};
     bool must_change = false;
-    CHECK(door_admin_login(DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASS, "192.168.4.10",
+    CHECK(door_admin_login(DEFAULT_ADMIN_USER, first_admin_pass().c_str(), "192.168.4.10",
                            sid, sizeof(sid), &lockout, &must_change) == ESP_OK);
     CHECK(std::strlen(sid) == 32);
     CHECK(must_change);
@@ -138,7 +145,7 @@ bool test_separate_pin_and_admin_rate_limits(void) {
 
     // Admin recovers after 300s
     host_stub_advance_time_sec(301);
-    CHECK(door_admin_login(DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASS, "192.168.4.10",
+    CHECK(door_admin_login(DEFAULT_ADMIN_USER, first_admin_pass().c_str(), "192.168.4.10",
                            sid, sizeof(sid), &lockout, &must_change) == ESP_OK);
     return true;
 }
@@ -148,7 +155,7 @@ bool test_admin_session_ttl_and_logout(void) {
     char sid[64]{};
     uint32_t lockout = 0;
     bool must_change = false;
-    CHECK(door_admin_login(DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASS, "192.168.4.2",
+    CHECK(door_admin_login(DEFAULT_ADMIN_USER, first_admin_pass().c_str(), "192.168.4.2",
                            sid, sizeof(sid), &lockout, &must_change) == ESP_OK);
 
     std::string cookie = std::string("theme=dark; sid=") + sid + "; path=/";
@@ -163,7 +170,7 @@ bool test_admin_session_ttl_and_logout(void) {
     CHECK(!door_admin_validate_session(cookie.c_str()));
 
     // New login + password change + logout
-    CHECK(door_admin_login(DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASS, "192.168.4.2",
+    CHECK(door_admin_login(DEFAULT_ADMIN_USER, first_admin_pass().c_str(), "192.168.4.2",
                            sid, sizeof(sid), &lockout, &must_change) == ESP_OK);
     cookie = std::string("sid=") + sid;
     CHECK(door_admin_validate_session(cookie.c_str()));
@@ -171,7 +178,7 @@ bool test_admin_session_ttl_and_logout(void) {
     CHECK(!door_admin_validate_session(cookie.c_str()));
 
     CHECK(door_set_admin_password("NewSecret#2026") == ESP_OK);
-    CHECK(door_admin_login(DEFAULT_ADMIN_USER, DEFAULT_ADMIN_PASS, "192.168.4.2",
+    CHECK(door_admin_login(DEFAULT_ADMIN_USER, first_admin_pass().c_str(), "192.168.4.2",
                            sid, sizeof(sid), &lockout, &must_change) == ESP_FAIL);
     CHECK(door_admin_login(DEFAULT_ADMIN_USER, "NewSecret#2026", "192.168.4.2",
                            sid, sizeof(sid), &lockout, &must_change) == ESP_OK);

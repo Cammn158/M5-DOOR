@@ -250,6 +250,16 @@ bool door_auth_timing_safe_equal(const char* a, size_t a_len, const char* b, siz
     return sink == 0U;
 }
 
+void door_auth_random_password(char* out, size_t size) {
+    static constexpr char kChars[] = "abcdefghjkmnpqrstuvwxyz23456789";  // none that look alike
+    if (!out || size == 0) return;
+    esp_fill_random(out, size - 1);
+    for (size_t i = 0; i + 1 < size; ++i) {
+        out[i] = kChars[static_cast<uint8_t>(out[i]) % (sizeof(kChars) - 1)];
+    }
+    out[size - 1] = '\0';
+}
+
 esp_err_t door_auth_hash_secret(const char* secret, char out_salt[33], char out_hash[65]) {
     if (!secret || !out_salt || !out_hash) {
         return ESP_ERR_INVALID_ARG;
